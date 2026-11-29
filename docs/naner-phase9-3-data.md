@@ -9,3 +9,5 @@ F-015: validate known user/profile and GPS visit fields, type/size/range constra
 F-007: no change to memory CRUD rules, client deletion logic, media deletion, or retention. Proposal: author can request deletion of own contribution, partner's contribution requires author approval; soft-delete 30 days with restore, no automatic permanent purge until separately approved. For legacy ownerless records require both approvals; immutable ownership and protection of media referenced by other memories. Await explicit user choice.
 
 No deployment or merge. Validate with demo emulator and stability CI only.
+
+If IndexedDB reset fails, the next app session disables native persistent Firestore cache until a successful reset. Existing database files are not exposed through the new in-memory session. Physical device inspection and forced-auth offline writes remain unverified.

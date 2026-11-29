@@ -22,14 +22,6 @@ function backupRef(uid: string, key: string) {
   return doc(db, 'users', uid, 'backups', key);
 }
 
-
-
-
-
-
-
-
-
 export async function saveBackupValue<T>(uid: string, key: string, value: T) {
   if (!uid) return;
   await setDoc(backupRef(uid, key), {
@@ -60,9 +52,6 @@ export async function loadBackupValue<T>(uid: string, key: string): Promise<T | 
   if (!snapshot.exists()) return undefined;
   return (snapshot.data() as BackupEnvelope<T>).value;
 }
-
-
-
 
 export async function restoreCoreBackup() {
   // Chat and couple memories are now restored by their realtime Firestore

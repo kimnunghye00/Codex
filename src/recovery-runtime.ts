@@ -178,7 +178,12 @@ async function clearFirestoreAndReload(marker: string) {
   try {
     const { clearFirestoreCacheForAccountReset } = await import('./lib/firestoreCacheReset');
     await clearFirestoreCacheForAccountReset();
-  } catch { /* Cache reset may fail with active tabs; reload still drops in-memory state. */ }
+  } catch (cause) {
+    // Never trust an uncleared IndexedDB on the next account. Firebase startup
+    // disables persistence when this flag is present.
+    try { localStorage.setItem('naner-firestore-cache-quarantined','1'); }
+    catch { console.error('[NANER cache isolation blocked]',cause); return; }
+  }
   window.location.reload();
 }
 

@@ -39,7 +39,14 @@ async function signOutCurrent() {
   await timeout(stopNativeBackgroundLocation());
   stillCurrent();
   for (const key of consentKeysForAccount(uid,localStorage)) {
-    if (key.startsWith(prefix)) await timeout(flushLocationRevocation(uid,key.slice(prefix.length)));
+    if (key.startsWith(prefix)) {
+      try { await timeout(flushLocationRevocation(uid,key.slice(prefix.length))); }
+      catch (error) {
+        // A disconnected historical couple already denies consent reads and
+        // uploads. Keep its pending marker rather than blocking logout forever.
+        if ((error as {code?: string})?.code !== 'permission-denied') throw error;
+      }
+    }
     stillCurrent();
   }
   await timeout(flushBackupBeforeLogout(uid));
