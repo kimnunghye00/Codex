@@ -4,7 +4,6 @@ import { startRouteLocationWatch, type RouteLocationError, type RouteLocationWat
 import {
   distanceMeters,
   loadLocationVisits,
-  reverseGeocode,
   saveLocationVisits,
   type LocationVisit,
 } from '../utils/location';
@@ -21,6 +20,7 @@ export type LocationTrackingStatus = {
 type StartOptions = {
   uid: string;
   coupleId: string;
+  consentId: string;
   onStatus?: (status: LocationTrackingStatus) => void;
 };
 
@@ -58,6 +58,7 @@ function errorMessage(error: RouteLocationError) {
 export async function startCoupleLocationTracking({
   uid,
   coupleId,
+  consentId,
   onStatus,
 }: StartOptions): Promise<RouteLocationWatch> {
   const ownerUid = uid.trim();
@@ -65,6 +66,7 @@ export async function startCoupleLocationTracking({
   if (!ownerUid || !ownerCoupleId) throw new Error('route-location-owner-missing');
 
   let visits = loadLocationVisits(ownerUid);
+  let currentSessionVisitId: string | undefined;
   let stopped = false;
   let pendingRecord = Promise.resolve();
 
@@ -78,7 +80,7 @@ export async function startCoupleLocationTracking({
   };
 
   const sync = async (visit: LocationVisit) => {
-    await saveCoupleLocationVisit(ownerCoupleId, ownerUid, visit);
+    await saveCoupleLocationVisit(ownerCoupleId, ownerUid, visit, consentId);
   };
 
   const syncSample = async (
@@ -95,7 +97,7 @@ export async function startCoupleLocationTracking({
       accuracy,
       recordedAt: new Date(sampleAtMs).toISOString(),
       background,
-    });
+    }, consentId);
   };
 
   const record = async (
@@ -117,7 +119,9 @@ export async function startCoupleLocationTracking({
       const now = new Date(sampleAtMs).toISOString();
       const nowMs = Date.parse(now);
       await syncSample(latitude, longitude, accuracy, sampleAtMs, background);
-      const current = visits[0];
+      if (stopped) return;
+      // Never close or upload a visit from a previous consent or couple.
+      const current = visits[0]?.id === currentSessionVisitId ? visits[0] : undefined;
       if (current && nowMs <= Date.parse(current.arrivedAt)) return;
       const point = { latitude, longitude };
 
@@ -126,9 +130,8 @@ export async function startCoupleLocationTracking({
           notify('tracking', background ? '백그라운드 발자취를 이어서 기록하고 있어요.' : 'GPS를 확인하며 발자취를 기록하고 있어요.');
           return;
         }
-        const placeName = !background && !current.placeName
-          ? await reverseGeocode(latitude, longitude)
-          : current.placeName;
+        // Preserve existing labels; do not send automatically collected GPS to third parties.
+        const placeName = current.placeName;
         const updated: LocationVisit = {
           ...current,
           latitude,
@@ -143,10 +146,7 @@ export async function startCoupleLocationTracking({
         return;
       }
 
-      // Background samples prioritize preserving the actual route. Reverse
-      // geocoding every moving point would create unnecessary network traffic;
-      // foreground samples can still enrich a stop with a human-readable name.
-      const placeName = background ? undefined : await reverseGeocode(latitude, longitude);
+      // New automatic records store coordinates only. No external reverse geocoding.
       const closed: LocationVisit | undefined = current && !current.leftAt
         ? { ...current, lastSeenAt: now, leftAt: now }
         : undefined;
@@ -156,16 +156,15 @@ export async function startCoupleLocationTracking({
         latitude,
         longitude,
         accuracy,
-        ...(placeName ? { placeName } : {}),
         arrivedAt: now,
         lastSeenAt: now,
       };
+      currentSessionVisitId = nextVisit.id;
       persist([nextVisit, ...(closed ? [closed] : current ? [current] : []), ...rest]);
       if (closed) await sync(closed);
+      if (stopped) return;
       await sync(nextVisit);
-      notify('recorded', placeName
-        ? placeName + ' 위치가 기록됐어요.'
-        : background ? '백그라운드 이동 경로를 동기화했어요.' : '새 위치가 발자취에 기록됐어요.');
+      notify('recorded', background ? '백그라운드 이동 경로를 동기화했어요.' : '새 위치가 발자취에 기록됐어요.');
     } catch (error) {
       console.warn('[DANDULI location tracking]', error);
       notify('error', '위치는 기기에 남겼지만 서버 동기화에 실패했어요.');
@@ -173,8 +172,9 @@ export async function startCoupleLocationTracking({
   };
 
   notify('starting', '위치 권한과 GPS를 확인하고 있어요.');
-  await provisionBackgroundLocationUpload(ownerCoupleId, ownerUid);
-  const watch = await startRouteLocationWatch(
+  const tokenId = await provisionBackgroundLocationUpload(ownerCoupleId, ownerUid, consentId);
+  let watch: RouteLocationWatch;
+  try { watch = await startRouteLocationWatch(
     (position) => {
       pendingRecord = pendingRecord
         .then(() => record(
@@ -187,15 +187,28 @@ export async function startCoupleLocationTracking({
         .catch((error) => console.warn('[DANDULI queued location]', error));
     },
     (error) => notify('error', errorMessage(error)),
-  );
+  ); } catch (error) {
+    await revokeBackgroundLocationUpload(ownerCoupleId, tokenId);
+    throw error;
+  }
   notify('tracking', '내 GPS 발자취를 기록하고 있어요.');
 
   return {
     stop: async () => {
       stopped = true;
-      await watch.stop();
-      await pendingRecord;
-      await revokeBackgroundLocationUpload(ownerCoupleId);
+      try { await watch.stop(); } finally {
+        // Pending offline Firestore writes cannot delay local stop. The server
+        // consent generation rejects any queued write after revocation.
+        await revokeBackgroundLocationUpload(ownerCoupleId, tokenId);
+      }
     },
   };
+}
+
+// Serialize start/stop across React mounts, rapid toggles and account switches.
+let lifecycle = Promise.resolve();
+export function enqueueLocationLifecycle(operation: () => Promise<void>) {
+  const next = lifecycle.then(operation, operation);
+  lifecycle = next.catch(() => {});
+  return next;
 }

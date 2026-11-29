@@ -1,7 +1,6 @@
 import { Bot, Camera, CheckCircle2, Heart, Link2, LogOut, Sparkles, UserRound, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { signOut, type User } from 'firebase/auth';
-import { auth } from '../../lib/firebase';
+import type { User } from 'firebase/auth';
 import { connectAiTestPartner, loadLocalAiPartner, syncUserProfile } from '../../lib/coupleData';
 import { subscribeRealCoupleConnection, type RealCoupleConnection } from '../../lib/coupleConnection';
 import { savePartnerNickname } from '../../lib/coupleShared';
@@ -154,7 +153,7 @@ export function AccountSettings({ user, profile, onProfileChange, onClose }: {
     const next = setPartnerNickname(profile, chosen);
     if (!await syncProfile(next, setAiFeedback)) return;
     setNickname(chosen);
-    setAiFeedback(`단둘이가 "${chosen}"라고 별명을 지어줬어요.`);
+    setAiFeedback(`나너가 "${chosen}"라고 별명을 지어줬어요.`);
   };
 
   const nicknameSource = profile.nicknameSetBy === 'partner' ? '상대방이 지어준 별명' : profile.nicknameSetBy === 'self' ? '내가 바꾼 별명' : '아직 상대방이 지어준 별명이 없어요';
@@ -199,7 +198,7 @@ export function AccountSettings({ user, profile, onProfileChange, onClose }: {
         <section className="ai-test-card"><div><Bot size={20} /><span><strong>AI 테스트 파트너</strong><small>실제 상대방 기능과 별개로 테스트할 때만 사용해요.</small></span></div><button type="button" className="nickname-edit-button" disabled={aiBusy || Boolean(aiPartner?.connected) || Boolean(realConnection)} onClick={() => void connectAi()}>{aiBusy ? '연결 중...' : aiPartner?.connected ? 'AI 파트너 연결됨' : 'AI 테스트 파트너 연결'}</button>{aiPartner?.connected && !realConnection && <button type="button" className="nickname-edit-button ai-nickname-button" disabled={profileSaving} onClick={() => void letAiChooseNickname()}><Sparkles size={15} />AI가 내 별명 지어주기</button>}{aiFeedback && <p className="account-feedback">{aiFeedback}</p>}</section>
 
         {feedback && <p className="account-feedback">{feedback}</p>}
-        <button className="logout-button" onClick={() => void signOut(auth)}><LogOut size={17} />로그아웃</button>
+        <button className="logout-button" onClick={() => void import('../../lib/safeSignOut').then(({safeSignOut})=>safeSignOut()).catch(()=>window.alert('기록의 서버 저장을 확인하지 못했어요. 데이터는 삭제하지 않았어요. 연결 후 다시 시도해 주세요.'))}><LogOut size={17} />로그아웃</button>
       </div>
     </div>
 

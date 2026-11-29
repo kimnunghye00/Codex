@@ -20,9 +20,9 @@ final class BackgroundLocationUploader {
 
     static boolean uploadPending(Context context) {
         BackgroundLocationCredentials.Value credentials = BackgroundLocationCredentials.load(context);
-        if (credentials == null) return false;
+        if (credentials == null || !BackgroundLocationStore.isEnabled(context)) return false;
 
-        JSONArray pending = BackgroundLocationStore.peek(context, MAX_BATCH);
+        JSONArray pending = BackgroundLocationStore.peek(context, MAX_BATCH, credentials);
         if (pending.length() == 0) return true;
 
         HttpURLConnection connection = null;
@@ -52,6 +52,20 @@ final class BackgroundLocationUploader {
             }
 
             int status = connection.getResponseCode();
+            if (status == 401 || status == 403) {
+                // Only invalidate the rejected generation, never a newer one.
+                synchronized (BackgroundLocationStore.class) {
+                    synchronized (BackgroundLocationCredentials.class) {
+                        BackgroundLocationCredentials.Value current = BackgroundLocationCredentials.load(context);
+                        if (current != null && current.secret.equals(credentials.secret)) {
+                            BackgroundLocationStore.setEnabled(context, false);
+                            BackgroundLocationCredentials.clear(context);
+                            context.stopService(new android.content.Intent(context, BackgroundLocationService.class));
+                        }
+                    }
+                }
+                return false;
+            }
             if (status < 200 || status >= 300) {
                 // Consume the small error body so the connection can close cleanly.
                 try (BufferedInputStream ignored = new BufferedInputStream(connection.getErrorStream())) {
@@ -61,7 +75,7 @@ final class BackgroundLocationUploader {
                 return false;
             }
 
-            BackgroundLocationStore.drop(context, pending.length());
+            BackgroundLocationStore.drop(context, pending.length(), credentials);
             return true;
         } catch (Exception ignored) {
             return false;

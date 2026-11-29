@@ -2,6 +2,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './lib/firebaseAuth';
 import { decideAccountIsolation } from './utils/accountIsolationPolicy';
 import { signalPersistentStateChange } from './utils/persistenceSignal';
+import { applyCleanupReceipt, consentKeysForAccount, disabledConsentValue, takeCleanupReceipt } from './lib/accountLocalData';
 
 const NETWORK_BANNER_ID = 'route-network-status';
 const RECOVERY_RELOAD_PREFIX = 'route.backup.reloadApplied:';
@@ -164,14 +165,25 @@ function setLocalDataOwner(uid: string) {
   } catch { /* If storage is blocked, the next startup must re-evaluate ownership. */ }
 }
 
+export function isAccountResetInProgress() { return accountResetInProgress; }
+
 async function clearFirestoreAndReload(marker: string) {
   if (accountResetInProgress) return;
   accountResetInProgress = true;
   try { sessionStorage.setItem(ACCOUNT_SWITCH_RELOAD_KEY, marker); } catch { /* Reload remains necessary even if its session marker cannot be stored. */ }
   try {
+    const { stopNativeBackgroundLocation } = await import('./lib/native');
+    await stopNativeBackgroundLocation();
+  } catch (cause) { console.warn('[NANER native location stop]', cause); }
+  try {
     const { clearFirestoreCacheForAccountReset } = await import('./lib/firestoreCacheReset');
     await clearFirestoreCacheForAccountReset();
-  } catch { /* Cache reset may fail with active tabs; reload still drops in-memory state. */ }
+  } catch (cause) {
+    // Never trust an uncleared IndexedDB on the next account. Firebase startup
+    // disables persistence when this flag is present.
+    try { localStorage.setItem('naner-firestore-cache-quarantined','1'); }
+    catch { console.error('[NANER cache isolation blocked]',cause); return; }
+  }
   window.location.reload();
 }
 
@@ -194,6 +206,23 @@ async function applyAccountIsolation(uid: string | null, markInitialReady: () =>
     if (uid) setLocalDataOwner(uid);
     markInitialReady();
     return;
+  }
+
+  if (previousOwner && previousOwner !== uid) {
+    // Do not erase unconfirmed records on forced auth changes. They remain
+    // scoped to their owner. Only exact server-confirmed values can be purged.
+    try {
+      applyCleanupReceipt(localStorage,takeCleanupReceipt(previousOwner), key => {
+        if (rawStorageRemoveItem) rawStorageRemoveItem.call(localStorage,key);
+        else localStorage.removeItem(key);
+      });
+      for (const key of consentKeysForAccount(previousOwner,localStorage)) {
+        const value = disabledConsentValue(localStorage.getItem(key));
+        if (value === null) localStorage.removeItem(key);
+        else if (rawStorageSetItem) rawStorageSetItem.call(localStorage,key,value);
+        else localStorage.setItem(key,value);
+      }
+    } catch (cause) { console.warn('[NANER private cache cleanup]',cause); }
   }
 
   if (action === 'reset-signout') {

@@ -4,6 +4,7 @@ type BackupSession = {
   revision: number;
   dirty: boolean;
   lastSaved: string;
+  baseline: BackupState;
   failures: number;
   inflight: Promise<void> | null;
 };
@@ -11,7 +12,7 @@ type BackupSession = {
 export function createBackupCoordinator(options: {
   currentUid: () => string;
   read: (uid: string) => BackupState;
-  save: (uid: string, value: BackupState) => Promise<void>;
+  save: (uid: string, value: BackupState, baseline: BackupState) => Promise<void>;
   onSuccess: () => void;
   onError: (error: unknown) => void;
   schedule: (delay: number) => void;
@@ -20,7 +21,7 @@ export function createBackupCoordinator(options: {
   const isCurrent = (state: BackupSession) => session === state && options.currentUid() === state.uid;
   return {
     activate(uid: string, confirmedCloudState: BackupState) {
-      session = uid ? { uid, revision: 0, dirty: true, lastSaved: JSON.stringify(confirmedCloudState), failures: 0, inflight: null } : null;
+      session = uid ? { uid, revision: 0, dirty: true, lastSaved: JSON.stringify(confirmedCloudState), baseline: {...confirmedCloudState}, failures: 0, inflight: null } : null;
     },
     clear() { session = null; },
     markDirty() {
@@ -47,9 +48,10 @@ export function createBackupCoordinator(options: {
             state.failures = 0;
             return;
           }
-          await options.save(state.uid, value);
+          await options.save(state.uid, value, state.baseline);
           if (!isCurrent(state)) return;
           state.lastSaved = snapshot;
+          state.baseline = {...state.baseline, ...value};
           state.failures = 0;
           state.dirty = state.revision !== revision;
           saved = true;

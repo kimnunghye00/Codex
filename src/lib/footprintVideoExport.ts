@@ -22,6 +22,7 @@ export type FootprintVideoExportOptions = {
   hideSensitiveLocations?: boolean;
   memoryMoments?: readonly FootprintVideoMemoryMoment[];
   onProgress?: (progress: number) => void;
+  verifyConsent?: () => Promise<void>;
 };
 
 export type FootprintVideoExportResult = {
@@ -273,7 +274,7 @@ function drawHeader(
   context.textAlign = 'right';
   context.fillStyle = '#3D405B';
   context.font = '900 ' + (orientation === 'portrait' ? 18 : 16) + 'px system-ui, sans-serif';
-  context.fillText('단둘이', width - side, top + titleSize);
+  context.fillText('나너', width - side, top + titleSize);
 }
 
 function activePlaybackState(plan: FootprintVideoPlan, elapsedMs: number) {
@@ -1115,7 +1116,7 @@ async function shareWebVideo(blob: Blob, fileName: string, mimeType: string, tit
   try {
     await navigator.share({
       title,
-      text: '단둘이에서 만든 우리 데이트 발자취 영상이에요.',
+      text: '나너에서 만든 우리 데이트 발자취 영상이에요.',
       files: [file],
     });
     return true;
@@ -1133,7 +1134,9 @@ async function shareWebVideo(blob: Blob, fileName: string, mimeType: string, tit
 export async function exportFootprintVideo(
   options: FootprintVideoExportOptions,
 ): Promise<FootprintVideoExportResult> {
+  await options.verifyConsent?.();
   const { blob, mimeType, privacy, includedMemoryCount } = await recordCanvasVideo(options);
+  await options.verifyConsent?.();
   const extension = extensionFor(mimeType);
   const fileName = safeFileBaseName(options.fileBaseName) + '.' + extension;
 
@@ -1150,7 +1153,9 @@ export async function exportFootprintVideo(
 export async function prepareFootprintVideoShare(
   options: FootprintVideoExportOptions,
 ): Promise<PreparedFootprintVideoShare> {
+  await options.verifyConsent?.();
   const { blob, mimeType, privacy, includedMemoryCount } = await recordCanvasVideo(options);
+  await options.verifyConsent?.();
   const extension = extensionFor(mimeType);
   return {
     blob,
@@ -1196,11 +1201,12 @@ export async function shareFootprintVideo(
   options: FootprintVideoExportOptions,
 ): Promise<FootprintVideoShareResult> {
   const prepared = await prepareFootprintVideoShare(options);
-  const title = options.title || '단둘이 발자취';
+  const title = options.title || '나너 발자취';
 
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
     const uri = await saveAndroidVideo(prepared.blob, prepared.fileName, prepared.mimeType);
     if (!uri) throw new Error('VIDEO_NATIVE_SAVE_FAILED');
+    await options.verifyConsent?.();
     const result = await RouteMediaSaver.shareVideo({
       uri,
       mimeType: prepared.mimeType,

@@ -6,7 +6,6 @@ export function localStateBackupKeys(uid: string) {
     `route-date-plans:${uid}`,
     `route-local-schedules:${uid}`,
     `meluni-location-visits:${uid}`,
-    `meluni-location-sharing:${uid}`,
     'route.memories.deleted.v1',
   ];
 }
@@ -26,6 +25,22 @@ export function validLocalStateBackup(uid: string, value: unknown): LocalStateBa
   for (const key of localStateBackupKeys(uid)) {
     const entry = (value as Record<string, unknown>)[key];
     if (Object.hasOwn(value, key) && typeof entry === 'string') result[key] = entry;
+  }
+  return result;
+}
+
+// Preserve keys not owned by this writer, including unknown legacy fields.
+// An absent local key is not evidence of a deliberate user deletion. The app
+// writes explicit empty arrays/maps when a supported collection is emptied.
+export function mergeConfirmedLocalState(uid: string, remote: unknown, baseline: LocalStateBackup, local: LocalStateBackup) {
+  if (remote !== undefined && (!remote || typeof remote !== 'object' || Array.isArray(remote))) throw Error('backup-invalid-remote');
+  const original = (remote ?? {}) as Record<string, unknown>;
+  const result = {...original};
+  const safe = validLocalStateBackup(uid, local);
+  for (const [key,value] of Object.entries(safe)) {
+    if (baseline[key] === value) continue;
+    if (original[key] !== baseline[key] && original[key] !== value) throw Error('backup-concurrent-device-conflict');
+    result[key] = value;
   }
   return result;
 }

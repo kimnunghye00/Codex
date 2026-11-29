@@ -25,3 +25,15 @@ test('day key uses Korea time instead of UTC boundary', () => {
   const utc = Date.parse('2026-09-27T15:30:00.000Z');
   assert.equal(__test.dayKeyFromMs(utc), '2026-09-28');
 });
+
+test('consent and token generations are fail closed; stale revoke cannot match replacement', () => {
+  const first = 'a'.repeat(36), second = 'b'.repeat(36);
+  assert.equal(__test.matchesConsent(undefined, first), false);
+  assert.equal(__test.matchesConsent({enabled:false, consentId:first}, first), false);
+  assert.equal(__test.matchesConsent({enabled:true, consentId:first}, second), false);
+  assert.equal(__test.matchesConsent({enabled:true, consentId:first}, first), true);
+  assert.equal(__test.tokenMatches({tokenId:second}, first), false);
+  assert.equal(__test.tokenMatches({tokenId:second}, second), true);
+  assert.equal(__test.tooSoon(10000, 10400, 1500), true);
+  assert.equal(__test.tooSoon(10000, 11500, 1500), false);
+});
