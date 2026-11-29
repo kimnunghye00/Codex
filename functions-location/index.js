@@ -12,6 +12,9 @@ const MAX_BATCH = 24;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const MAX_ACCURACY_METERS = 300;
+const MIN_UPLOAD_INTERVAL_MS = 1500;
+const MIN_REGISTER_INTERVAL_MS = 1000;
+const functionLimits = { maxInstances: 10, concurrency: 20 };
 const allowedOrigins = new Set([
   'https://meluni-f4e00.web.app',
   'https://meluni-f4e00.firebaseapp.com',
@@ -105,13 +108,25 @@ async function authenticatedUser(req, res) {
   }
 }
 
-async function verifyMembership(coupleId, uid) {
-  const couple = await getFirestore().doc('couples/' + coupleId).get();
+function verifyMembership(couple, uid) {
   const members = couple.exists && Array.isArray(couple.data()?.memberUids) ? couple.data().memberUids : [];
-  return members.length === 2 && members.includes(uid);
+  return members.length === 2 && members.includes(uid) && couple.data()?.status !== 'disconnected';
+}
+function validConsentId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{32,64}$/.test(value);
+}
+function matchesConsent(consent, consentId) {
+  return validConsentId(consentId) && consent?.enabled === true && consent.consentId === consentId;
+}
+function tokenMatches(token, tokenId) {
+  return validConsentId(tokenId) && token?.tokenId === tokenId;
+}
+function tooSoon(lastMs, now, minimum) {
+  return Number.isFinite(lastMs) && lastMs > 0 && now - lastMs < minimum;
 }
 
 exports.registerLocationUploadDevice = onRequest({
+  ...functionLimits,
   region: REGION,
   timeoutSeconds: 15,
   memory: '256MiB',
@@ -123,30 +138,33 @@ exports.registerLocationUploadDevice = onRequest({
 
   const coupleId = typeof req.body?.coupleId === 'string' ? req.body.coupleId.trim() : '';
   if (!validId(coupleId)) return json(res, 400, { error: 'invalid-couple' });
-  if (!(await verifyMembership(coupleId, decoded.uid))) {
-    return json(res, 403, { error: 'couple-membership-required' });
-  }
-
+  const consentId = req.body?.consentId;
+  if (!validConsentId(consentId)) return json(res, 400, { error: 'invalid-consent' });
+  const firestore = getFirestore();
+  const root = 'couples/' + coupleId;
+  const tokenRef = firestore.doc(root + '/locationUploadTokens/' + decoded.uid);
   const secret = crypto.randomBytes(32).toString('base64url');
+  const tokenId = crypto.randomUUID();
   const expiresAtMs = Date.now() + TOKEN_TTL_MS;
-  const tokenRef = getFirestore().doc('couples/' + coupleId + '/locationUploadTokens/' + decoded.uid);
-  await tokenRef.set({
-    ownerUid: decoded.uid,
-    coupleId,
-    secretHash: hashSecret(secret),
-    createdAt: FieldValue.serverTimestamp(),
-    expiresAt: Timestamp.fromMillis(expiresAtMs),
+  const result = await firestore.runTransaction(async (tx) => {
+    const [couple, consent, previous] = await Promise.all([
+      tx.get(firestore.doc(root)), tx.get(firestore.doc(root + '/locationConsent/' + decoded.uid)), tx.get(tokenRef),
+    ]);
+    if (!verifyMembership(couple, decoded.uid) || !matchesConsent(consent.data(), consentId)) return 403;
+    if (tooSoon(previous.data()?.createdAt?.toMillis?.(), Date.now(), MIN_REGISTER_INTERVAL_MS)) return 429;
+    tx.set(tokenRef, {
+      ownerUid: decoded.uid, coupleId, consentId, tokenId,
+      secretHash: hashSecret(secret), createdAt: FieldValue.serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(expiresAtMs),
+    });
+    return 201;
   });
-
-  return json(res, 201, {
-    ownerUid: decoded.uid,
-    coupleId,
-    secret,
-    expiresAt: new Date(expiresAtMs).toISOString(),
-  });
+  if (result !== 201) return json(res, result, { error: result === 429 ? 'rate-limited' : 'location-consent-required' });
+  return json(res, 201, { ownerUid: decoded.uid, coupleId, consentId, tokenId, secret, expiresAt: new Date(expiresAtMs).toISOString() });
 });
 
 exports.revokeLocationUploadDevice = onRequest({
+  ...functionLimits,
   region: REGION,
   timeoutSeconds: 15,
   memory: '256MiB',
@@ -159,16 +177,21 @@ exports.revokeLocationUploadDevice = onRequest({
   const coupleId = typeof req.body?.coupleId === 'string' ? req.body.coupleId.trim() : '';
   if (!validId(coupleId)) return json(res, 400, { error: 'invalid-couple' });
 
-  const tokenRef = getFirestore().doc('couples/' + coupleId + '/locationUploadTokens/' + decoded.uid);
-  const tokenDoc = await tokenRef.get();
-  if (tokenDoc.exists && tokenDoc.data()?.ownerUid !== decoded.uid) {
-    return json(res, 403, { error: 'upload-token-owner-mismatch' });
-  }
-  await tokenRef.delete();
-  return json(res, 200, { revoked: true });
+  const tokenId = req.body?.tokenId;
+  if (!validConsentId(tokenId)) return json(res, 400, { error: 'invalid-token-generation' });
+  const firestore = getFirestore();
+  const tokenRef = firestore.doc('couples/' + coupleId + '/locationUploadTokens/' + decoded.uid);
+  const revoked = await firestore.runTransaction(async (tx) => {
+    const token = (await tx.get(tokenRef)).data();
+    if (token?.ownerUid !== decoded.uid || !tokenMatches(token, tokenId)) return false;
+    tx.delete(tokenRef);
+    return true;
+  });
+  return json(res, 200, { revoked });
 });
 
 exports.uploadBackgroundLocation = onRequest({
+  ...functionLimits,
   region: REGION,
   timeoutSeconds: 20,
   memory: '256MiB',
@@ -188,51 +211,40 @@ exports.uploadBackgroundLocation = onRequest({
   }
 
   const firestore = getFirestore();
-  const tokenRef = firestore.doc('couples/' + coupleId + '/locationUploadTokens/' + ownerUid);
-  const [tokenDoc, coupleDoc] = await Promise.all([
-    tokenRef.get(),
-    firestore.doc('couples/' + coupleId).get(),
-  ]);
-  const members = coupleDoc.exists && Array.isArray(coupleDoc.data()?.memberUids) ? coupleDoc.data().memberUids : [];
-  const token = tokenDoc.exists ? tokenDoc.data() : null;
-  const expiresAtMs = token?.expiresAt?.toMillis?.() || 0;
+  const root = 'couples/' + coupleId;
+  const tokenRef = firestore.doc(root + '/locationUploadTokens/' + ownerUid);
+  const normalized = points.map((point) => normalizePoint(point));
+  if (normalized.some((point) => point == null)) return json(res, 400, { error: 'invalid-location-point' });
 
-  if (members.length !== 2 || !members.includes(ownerUid)
-    || token?.ownerUid !== ownerUid || token?.coupleId !== coupleId
-    || expiresAtMs <= Date.now()
-    || !safeEqualHex(hashSecret(secret), token?.secretHash || '')) {
-    return json(res, 401, { error: 'invalid-upload-credential' });
-  }
-
-  const now = Date.now();
-  const normalized = points.map((point) => normalizePoint(point, now));
-  if (normalized.some((point) => point == null)) {
-    return json(res, 400, { error: 'invalid-location-point' });
-  }
-
-  const batch = firestore.batch();
-  for (const point of normalized) {
-    const id = String(point.timestamp);
-    const sampleRef = firestore.doc('couples/' + coupleId + '/locationSamples/' + ownerUid + '-' + id);
-    batch.set(sampleRef, {
-      id,
-      ownerUid,
-      dayKey: dayKeyFromMs(point.timestamp),
-      latitude: point.latitude,
-      longitude: point.longitude,
-      accuracy: point.accuracy,
-      recordedAt: new Date(point.timestamp).toISOString(),
-      background: point.background,
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
-  }
-  batch.update(tokenRef, { lastUploadAt: FieldValue.serverTimestamp() });
-  await batch.commit();
-
-  return json(res, 200, {
-    accepted: normalized.length,
-    latestTimestamp: normalized[normalized.length - 1].timestamp,
+  // Admin SDK bypasses rules: check consent and token in the SAME transaction
+  // as writes. A concurrent withdrawal or replacement forces revalidation.
+  const status = await firestore.runTransaction(async (tx) => {
+    const [tokenDoc, couple, consent] = await Promise.all([
+      tx.get(tokenRef), tx.get(firestore.doc(root)), tx.get(firestore.doc(root + '/locationConsent/' + ownerUid)),
+    ]);
+    const token = tokenDoc.data();
+    if (!verifyMembership(couple, ownerUid)
+      || token?.ownerUid !== ownerUid || token?.coupleId !== coupleId
+      || !matchesConsent(consent.data(), token?.consentId)
+      || (token?.expiresAt?.toMillis?.() || 0) <= Date.now()
+      || !safeEqualHex(hashSecret(secret), token?.secretHash || '')) return 401;
+    if (tooSoon(token.lastUploadAt?.toMillis?.(), Date.now(), MIN_UPLOAD_INTERVAL_MS)) return 429;
+    for (const point of normalized) {
+      const id = String(point.timestamp);
+      const sampleRef = firestore.doc(root + '/locationSamples/' + ownerUid + '-' + id);
+      tx.set(sampleRef, {
+        id, ownerUid, consentId: token.consentId,
+        dayKey: dayKeyFromMs(point.timestamp),
+        latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy,
+        recordedAt: new Date(point.timestamp).toISOString(), background: point.background,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+    }
+    tx.update(tokenRef, { lastUploadAt: FieldValue.serverTimestamp() });
+    return 200;
   });
+  if (status !== 200) return json(res, status, { error: status === 429 ? 'rate-limited' : 'invalid-upload-credential' });
+  return json(res, 200, { accepted: normalized.length, latestTimestamp: normalized[normalized.length - 1].timestamp });
 });
 
 exports.__test = {
@@ -240,5 +252,6 @@ exports.__test = {
   safeEqualHex,
   dayKeyFromMs,
   normalizePoint,
+  matchesConsent, tokenMatches, tooSoon,
   constants: { MAX_BATCH, MAX_AGE_MS, MAX_FUTURE_MS, MAX_ACCURACY_METERS },
 };
