@@ -56,11 +56,18 @@ public class BackgroundLocationService extends Service implements LocationListen
             return START_NOT_STICKY;
         }
 
+        // A killed service must never silently restart location collection.
+        // An explicit, currently authorized WebView start is required.
+        if (intent == null || !BackgroundLocationStore.isEnabled(this)
+                || BackgroundLocationCredentials.load(this) == null) {
+            BackgroundLocationStore.setEnabled(this, false);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         startAsForeground();
-        BackgroundLocationStore.setEnabled(this, true);
         startUpdates();
         queueUpload();
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private void startAsForeground() {
@@ -75,7 +82,7 @@ public class BackgroundLocationService extends Service implements LocationListen
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-                .setContentTitle("단둘이 발자취 기록 중")
+                .setContentTitle("나너 발자취 기록 중")
                 .setContentText("위치 공유를 켠 동안 이동 경로를 기록하고 있어요.")
                 .setContentIntent(contentIntent)
                 .setOngoing(true)
@@ -181,6 +188,10 @@ public class BackgroundLocationService extends Service implements LocationListen
 
     @Override
     public void onLocationChanged(Location location) {
+        if (!BackgroundLocationStore.isEnabled(this) || BackgroundLocationCredentials.load(this) == null) {
+            stopSelf();
+            return;
+        }
         if (location == null || !Double.isFinite(location.getLatitude())
                 || !Double.isFinite(location.getLongitude())) return;
         if (location.hasAccuracy() && location.getAccuracy() > MAX_ACCURACY_METERS) return;

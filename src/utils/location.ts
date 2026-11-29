@@ -23,10 +23,12 @@ export type LocationSearchResult = {
 export type LocationSharingState = {
   enabled: boolean;
   updatedAt: string;
+  consentId?: string;
+  pendingRevoke?: boolean;
 };
 
 const visitsKey = (uid: string) => `meluni-location-visits:${uid}`;
-const sharingKey = (uid: string) => `meluni-location-sharing:${uid}`;
+const sharingKey = (uid: string, coupleId: string) => `naner-location-consent-v3:${uid}:${coupleId}`;
 const MAX_VISITS = 300;
 
 function normalizeLocationDateValue(value: unknown): string | undefined {
@@ -112,20 +114,22 @@ export function saveLocationVisits(uid: string, visits: LocationVisit[]) {
   signalPersistentStateChange();
 }
 
-export function loadLocationSharing(uid: string): LocationSharingState {
+export function loadLocationSharing(uid: string, coupleId: string): LocationSharingState {
+  const off = { enabled: false, updatedAt: '' };
+  if (!uid || !coupleId) return off;
   try {
-    const raw = localStorage.getItem(sharingKey(uid));
-    if (!raw) return { enabled: false, updatedAt: new Date().toISOString() };
+    const raw = localStorage.getItem(sharingKey(uid, coupleId));
+    if (!raw) return off;
     const parsed = JSON.parse(raw) as LocationSharingState;
-    return { enabled: Boolean(parsed.enabled), updatedAt: parsed.updatedAt || new Date().toISOString() };
-  } catch {
-    return { enabled: false, updatedAt: new Date().toISOString() };
-  }
+    if (typeof parsed.consentId !== 'string' || !/^[A-Za-z0-9_-]{32,64}$/.test(parsed.consentId)) return off;
+    return { enabled: parsed.enabled === true && parsed.pendingRevoke !== true, consentId: parsed.consentId,
+      pendingRevoke: parsed.pendingRevoke === true, updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '' };
+  } catch { return off; }
 }
 
-export function saveLocationSharing(uid: string, enabled: boolean) {
-  const next = { enabled, updatedAt: new Date().toISOString() };
-  localStorage.setItem(sharingKey(uid), JSON.stringify(next));
+export function saveLocationSharing(uid: string, coupleId: string, state: Omit<LocationSharingState, 'updatedAt'>) {
+  const next = { ...state, updatedAt: new Date().toISOString() };
+  localStorage.setItem(sharingKey(uid, coupleId), JSON.stringify(next));
   signalPersistentStateChange();
   return next;
 }

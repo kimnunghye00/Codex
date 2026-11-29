@@ -149,3 +149,12 @@ test('restoration only accepts supported string values for the exact account', (
   for (const broken of [null, [], 'text', 42]) assert.deepEqual(validLocalStateBackup('alice', broken), {});
   assert.deepEqual(readLocalStateBackup('alice', { getItem: (key) => expected[key as keyof typeof expected] ?? null }), expected);
 });
+
+test('location sharing flags are never included in a new device backup or restore', () => {
+  const legacy = 'meluni-location-sharing:alice';
+  const current = 'naner-location-consent-v3:alice:couple';
+  const history = 'meluni-location-visits:alice';
+  const values = {[legacy]:'{"enabled":true}',[current]:'{"enabled":true}',[history]:'[]'};
+  assert.deepEqual(readLocalStateBackup('alice', {getItem: (key) => values[key as keyof typeof values] ?? null}), {[history]:'[]'});
+  assert.deepEqual(validLocalStateBackup('alice', values), {[history]:'[]'});
+});

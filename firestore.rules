@@ -291,13 +291,44 @@ service cloud.firestore {
         allow read, create, update, delete: if memberOf(coupleId);
       }
 
+      // Consent is per owner and couple; legacy records remain stored but private
+      // until the owner explicitly shares again. Absence is a denial.
+      function locationConsent(ownerUid) {
+        return get(/databases/$(database)/documents/couples/$(coupleId)/locationConsent/$(ownerUid));
+      }
+      function sharingAllowed(ownerUid) {
+        return exists(/databases/$(database)/documents/couples/$(coupleId)/locationConsent/$(ownerUid))
+          && locationConsent(ownerUid).data.enabled == true;
+      }
+      function canReadLocation(ownerUid) {
+        return memberOf(coupleId) && (request.auth.uid == ownerUid || sharingAllowed(ownerUid));
+      }
+      function currentLocationSession() {
+        return sharingAllowed(request.auth.uid)
+          && request.resource.data.consentId == locationConsent(request.auth.uid).data.consentId;
+      }
+      match /locationConsent/{ownerUid} {
+        allow read: if memberOf(coupleId)
+          && ownerUid in get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids;
+        allow create, update: if memberOf(coupleId) && request.auth.uid == ownerUid
+          && request.resource.data.keys().hasOnly(['enabled', 'consentId', 'updatedAt'])
+          && request.resource.data.keys().hasAll(['enabled', 'consentId', 'updatedAt'])
+          && request.resource.data.enabled is bool
+          && request.resource.data.consentId is string
+          && request.resource.data.consentId.matches('^[A-Za-z0-9_-]{32,64}$')
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+
       match /locations/{locationId} {
-        allow read: if memberOf(coupleId);
-        allow create: if memberOf(coupleId)
-          && request.resource.data.ownerUid == request.auth.uid;
-        allow update: if memberOf(coupleId)
+        allow read: if canReadLocation(resource.data.ownerUid);
+        allow create: if memberOf(coupleId) && currentLocationSession()
+          && request.resource.data.ownerUid == request.auth.uid
+          && locationId == request.auth.uid + '-' + request.resource.data.id;
+        allow update: if memberOf(coupleId) && currentLocationSession()
           && resource.data.ownerUid == request.auth.uid
-          && request.resource.data.ownerUid == resource.data.ownerUid;
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && locationId == request.auth.uid + '-' + request.resource.data.id;
         allow delete: if memberOf(coupleId)
           && resource.data.ownerUid == request.auth.uid;
       }
@@ -308,11 +339,11 @@ service cloud.firestore {
         function validLocationSample() {
           return request.resource.data.keys().hasOnly([
               'id', 'ownerUid', 'dayKey', 'latitude', 'longitude', 'accuracy',
-              'recordedAt', 'background', 'updatedAt'
+              'recordedAt', 'background', 'updatedAt', 'consentId'
             ])
             && request.resource.data.keys().hasAll([
               'id', 'ownerUid', 'dayKey', 'latitude', 'longitude', 'accuracy',
-              'recordedAt', 'updatedAt'
+              'recordedAt', 'updatedAt', 'consentId'
             ])
             && request.resource.data.id is string
             && request.resource.data.id.size() > 0 && request.resource.data.id.size() <= 40
@@ -331,9 +362,9 @@ service cloud.firestore {
               || request.resource.data.background is bool)
             && request.resource.data.updatedAt == request.time;
         }
-        allow read: if memberOf(coupleId);
-        allow create: if memberOf(coupleId) && validLocationSample();
-        allow update: if memberOf(coupleId)
+        allow read: if canReadLocation(resource.data.ownerUid);
+        allow create: if memberOf(coupleId) && currentLocationSession() && validLocationSample();
+        allow update: if memberOf(coupleId) && currentLocationSession()
           && resource.data.ownerUid == request.auth.uid
           && request.resource.data.ownerUid == resource.data.ownerUid
           && validLocationSample();

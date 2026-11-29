@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { initializeApp, deleteApp, type FirebaseApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, PhoneAuthCredential, signInWithCredential } from 'firebase/auth';
-import { connectFirestoreEmulator, initializeFirestore, doc, setDoc, getDoc, getDocFromServer, updateDoc, deleteDoc, serverTimestamp, Timestamp, type Firestore } from 'firebase/firestore';
+import { connectFirestoreEmulator, initializeFirestore, doc, setDoc, getDoc, getDocFromServer, getDocsFromServer, collection, query, where, updateDoc, deleteDoc, serverTimestamp, Timestamp, type Firestore } from 'firebase/firestore';
 import { connectStorageEmulator, getStorage, ref, uploadBytes, getBytes, deleteObject, type FirebaseStorage } from 'firebase/storage';
 
 // Use the actual application services against emulators. Only the singleton
@@ -17,7 +17,7 @@ import { disconnectCouple } from '../src/lib/coupleDisconnect';
 import { sendCoupleMessage, sendScheduledCoupleMessage, toggleCoupleMessageReaction, setCoupleMessageReactions, hideCoupleMessageForMe, deleteCoupleMessageForEveryone, clearCoupleChatForMe } from '../src/lib/chatRealtime';
 import { uploadChatAttachment, uploadChatMedia } from '../src/lib/chatMedia';
 import { subscribeCoupleActivities } from '../src/lib/coupleActivity';
-import { saveCoupleLocationSample } from '../src/lib/locationRealtime';
+import { saveCoupleLocationSample, saveCoupleLocationVisit } from '../src/lib/locationRealtime';
 
 const projectId = 'demo-danduli-security';
 let env: RulesTestEnvironment;
@@ -350,44 +350,52 @@ test('actionable activity: partners see genuine messages, source spoofing and ou
 
 
 
-test('raw GPS samples are readable by the couple but writable only by their owner', async () => {
+test('GPS owner consent is required for partner reads and writes; withdrawal preserves private history', async () => {
   const { coupleId } = await pair();
-
-  as('alice');
-  await saveCoupleLocationSample(coupleId, 'alice', {
-    id: '1780000000000',
-    latitude: 37.5665,
-    longitude: 126.978,
-    accuracy: 18,
-    recordedAt: '2026-09-27T08:00:00.000Z',
-    background: false,
-  });
-
+  const consentId = 'a'.repeat(36);
+  const consentPath = ['couples', coupleId, 'locationConsent', 'alice'] as const;
   const path = ['couples', coupleId, 'locationSamples', 'alice-1780000000000'] as const;
+  const visitPath = ['couples', coupleId, 'locations', 'alice-v1'] as const;
+  const sample = { id: '1780000000000', latitude: 37.5665, longitude: 126.978,
+    accuracy: 18, recordedAt: '2026-09-27T08:00:00.000Z', background: false };
+  // Legacy history has no consentId. Keep it readable by its owner only.
+  await seed(path.join('/'), {...sample, ownerUid:'alice', dayKey:'2026-09-27'});
+  await seed(visitPath.join('/'), {id:'v1',ownerUid:'alice',dayKey:'2026-09-27',latitude:37,longitude:126});
   as('bob');
-  expect((await getDocFromServer(doc(client.db, ...path))).data()?.ownerUid).toBe('alice');
-
-  await assertFails(setDoc(doc(client.db, ...path), {
-    id: '1780000000000',
-    ownerUid: 'alice',
-    dayKey: '2026-09-27',
-    latitude: 37.57,
-    longitude: 126.98,
-    accuracy: 10,
-    recordedAt: '2026-09-27T08:00:00.000Z',
-    background: true,
-    updatedAt: serverTimestamp(),
-  }, { merge: true }));
-
-  await signup('eve');
-  const outsider = as('eve');
-  await assertFails(getDocFromServer(doc(outsider.db, ...path)));
-
+  await assertFails(getDocFromServer(doc(client.db, ...path)));
+  await assertFails(getDocFromServer(doc(client.db, ...visitPath)));
+  await assertFails(setDoc(doc(client.db, ...consentPath), {enabled:true,consentId,updatedAt:serverTimestamp()}));
   as('alice');
-  await assertFails(setDoc(doc(client.db, 'couples', coupleId, 'locationUploadTokens', 'alice'), {
-    secretHash: 'forged',
-  }));
-  await assertFails(getDocFromServer(doc(client.db, 'couples', coupleId, 'locationUploadTokens', 'alice')));
+  await assertSucceeds(getDocFromServer(doc(client.db, ...path)));
+  await assertFails(saveCoupleLocationSample(coupleId, 'alice', sample, consentId));
+  await assertSucceeds(setDoc(doc(client.db, ...consentPath), {enabled:true,consentId,updatedAt:serverTimestamp()}));
+  await assertSucceeds(saveCoupleLocationSample(coupleId, 'alice', sample, consentId));
+  await assertSucceeds(saveCoupleLocationVisit(coupleId, 'alice', {id:'v2',latitude:37,longitude:126,accuracy:12,arrivedAt:'2026-09-27T08:00:00.000Z'}, consentId));
+  as('bob');
+  await assertSucceeds(getDocFromServer(doc(client.db, ...path)));
+  await assertSucceeds(getDocFromServer(doc(client.db, ...visitPath)));
+  await assertSucceeds(getDocsFromServer(query(collection(client.db, 'couples', coupleId, 'locationSamples'), where('ownerUid','==','alice'), where('dayKey','==','2026-09-27'))));
+  await assertFails(setDoc(doc(client.db,...path),{latitude:37.57,updatedAt:serverTimestamp()},{merge:true}));
+  as('alice');
+  await assertSucceeds(setDoc(doc(client.db, ...consentPath), {enabled:false,consentId,updatedAt:serverTimestamp()}));
+  await assertFails(saveCoupleLocationSample(coupleId, 'alice', sample, consentId));
+  await assertSucceeds(getDocFromServer(doc(client.db,...path)));
+  as('bob');
+  await assertFails(getDocFromServer(doc(client.db,...path)));
+  await assertFails(getDocFromServer(doc(client.db,...visitPath)));
+  await assertFails(getDocsFromServer(query(collection(client.db, 'couples', coupleId, 'locations'), where('ownerUid','==','alice'), where('dayKey','==','2026-09-27'))));
+  await assertFails(getDocsFromServer(query(collection(client.db, 'couples', coupleId, 'locationSamples'), where('ownerUid','==','alice'), where('dayKey','==','2026-09-27'))));
+  as('alice');
+  const newId = 'b'.repeat(36);
+  await assertSucceeds(setDoc(doc(client.db,...consentPath),{enabled:true,consentId:newId,updatedAt:serverTimestamp()}));
+  await assertFails(saveCoupleLocationSample(coupleId,'alice',sample,consentId));
+  await assertSucceeds(saveCoupleLocationSample(coupleId,'alice',sample,newId));
+  await assertFails(setDoc(doc(client.db,'couples',coupleId,'locationUploadTokens','alice'),{secretHash:'forged'}));
+  await assertFails(getDocFromServer(doc(client.db,'couples',coupleId,'locationUploadTokens','alice')));
+  await signup('eve');
+  as('eve');
+  await assertFails(getDocFromServer(doc(client.db,...path)));
+  await assertFails(getDocFromServer(doc(client.db,...consentPath)));
 });
 
 
