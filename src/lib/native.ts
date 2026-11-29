@@ -35,6 +35,7 @@ type RouteBackgroundLocationPlugin = {
     coupleId: string;
     ownerUid: string;
     secret: string;
+    consentId: string;
   }) => Promise<{ configured: boolean }>;
   start: () => Promise<{ running: boolean }>;
   stop: () => Promise<{ running: boolean }>;
@@ -53,9 +54,14 @@ export async function configureRouteBackgroundLocationUpload(options: {
   coupleId: string;
   ownerUid: string;
   secret: string;
+  consentId: string;
 }) {
   if (!isNativePlatform() || nativePlatform() !== 'android') return;
   await RouteBackgroundLocation.configure(options);
+}
+
+export async function stopNativeBackgroundLocation() {
+  if (isNativePlatform() && nativePlatform() === 'android') await RouteBackgroundLocation.stop();
 }
 
 export type RouteLocationError = {

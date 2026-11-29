@@ -13,6 +13,8 @@ type ProvisionedCredential = {
   ownerUid: string;
   coupleId: string;
   secret: string;
+  consentId: string;
+  tokenId: string;
   expiresAt: string;
 };
 
@@ -35,10 +37,11 @@ async function authenticatedPost(url: string, body: unknown) {
   return payload;
 }
 
-export async function provisionBackgroundLocationUpload(coupleId: string, ownerUid: string) {
+export async function provisionBackgroundLocationUpload(coupleId: string, ownerUid: string, consentId: string) {
   if (!isNativePlatform() || nativePlatform() !== 'android') return;
-  const payload = await authenticatedPost(REGISTER_URL, { coupleId }) as unknown as ProvisionedCredential;
+  const payload = await authenticatedPost(REGISTER_URL, { coupleId, consentId }) as unknown as ProvisionedCredential;
   if (payload.ownerUid !== ownerUid || payload.coupleId !== coupleId
+    || payload.consentId !== consentId || typeof payload.tokenId !== 'string'
     || typeof payload.secret !== 'string' || payload.secret.length < 32) {
     throw new Error('background-location-credential-mismatch');
   }
@@ -48,13 +51,16 @@ export async function provisionBackgroundLocationUpload(coupleId: string, ownerU
     coupleId,
     ownerUid,
     secret: payload.secret,
+    consentId,
   });
+  return payload.tokenId;
 }
 
-export async function revokeBackgroundLocationUpload(coupleId: string) {
+export async function revokeBackgroundLocationUpload(coupleId: string, tokenId: string | undefined) {
   if (!isNativePlatform() || nativePlatform() !== 'android') return;
+  if (!tokenId) return;
   try {
-    await authenticatedPost(REVOKE_URL, { coupleId });
+    await authenticatedPost(REVOKE_URL, { coupleId, tokenId });
   } catch (error) {
     // The native credential is still cleared when tracking stops. A failed
     // revocation cannot keep the device uploading, and the server token expires.

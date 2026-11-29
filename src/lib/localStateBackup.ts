@@ -6,7 +6,6 @@ export function localStateBackupKeys(uid: string) {
     `route-date-plans:${uid}`,
     `route-local-schedules:${uid}`,
     `meluni-location-visits:${uid}`,
-    `meluni-location-sharing:${uid}`,
     'route.memories.deleted.v1',
   ];
 }
