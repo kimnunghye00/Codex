@@ -607,12 +607,12 @@ function App({ user, profile, onProfileChange }: AppProps) {
 
     void import('./lib/coupleMemories').then(({ subscribeCoupleMemories, migrateLocalMemoriesToCouple }) => {
       if (disposed) return;
-      unsubscribe = subscribeCoupleMemories(coupleId, user.uid, (remoteMemories) => {
-        if (disposed) return;
+      unsubscribe = subscribeCoupleMemories(coupleId, user.uid, (remoteMemories, allRemoteMemories, confirmed) => {
+        if (disposed || !confirmed) return;
 
         if (migrationPhase) {
           const localMemories = memoriesRef.current;
-          const remoteIds = new Set(remoteMemories.map((memory) => memory.id));
+          const remoteIds = new Set(allRemoteMemories.map((memory) => memory.id));
           const localOnly = localMemories.filter((memory) => !remoteIds.has(memory.id));
 
           if (localOnly.length) {
@@ -662,7 +662,6 @@ function App({ user, profile, onProfileChange }: AppProps) {
 
     const previous = syncedCoupleMemoriesRef.current;
     const previousById = new Map(previous.map((memory) => [memory.id, memory]));
-    const currentById = new Map(memories.map((memory) => [memory.id, memory]));
     // Compare using the same canonical, persisted-only shape that actually
     // gets written to/read from Firestore (see memorySyncSignature). Comparing
     // raw Memory objects here used to flag memories as "changed" forever
@@ -674,15 +673,11 @@ function App({ user, profile, onProfileChange }: AppProps) {
       const before = previousById.get(memory.id);
       return !before || memoryPersistedSignature(before) !== memoryPersistedSignature(memory);
     });
-    const removed = previous.filter((memory) => !currentById.has(memory.id));
-
-    if (!upserts.length && !removed.length) return;
+    // Absence from a cache or view is never a delete command.
+    if (!upserts.length) return;
 
     syncedCoupleMemoriesRef.current = memories;
-    void import('./lib/coupleMemories').then(({ upsertCoupleMemory, deleteCoupleMemory }) => Promise.allSettled([
-      ...upserts.map((memory) => upsertCoupleMemory(coupleId, user.uid, memory)),
-      ...removed.map((memory) => deleteCoupleMemory(coupleId, memory.id)),
-    ])).then((results) => {
+    void import('./lib/coupleMemories').then(({ upsertCoupleMemory }) => Promise.allSettled(upserts.map((memory) => upsertCoupleMemory(coupleId, user.uid, memory)))).then((results) => {
       if (results.some((result) => result.status === 'rejected')) {
         console.error('[DANDULI couple memories sync] 일부 추억을 동기화하지 못했어요.', results);
         coupleMemoriesReadyRef.current = false;
@@ -770,7 +765,7 @@ function App({ user, profile, onProfileChange }: AppProps) {
   }, [connection?.coupleId]);
 
   useEffect(() => {
-    saveMemories(memories);
+    saveMemories(memories, Boolean(connection?.coupleId));
     const before = previousMemories.current;
     const beforeById = new Map(before.map((memory) => [memory.id, memory]));
     const afterById = new Map(memories.map((memory) => [memory.id, memory]));
@@ -780,7 +775,7 @@ function App({ user, profile, onProfileChange }: AppProps) {
         title: '새 추억을 추가했어요', detail: memory.title,
         target: { screen: 'album', itemId: String(memory.id) } });
     });
-    before.filter((memory) => !afterById.has(memory.id)).forEach((memory) => addActivity({ actor: 'me', kind: 'memory', title: '추억을 삭제했어요', detail: memory.title }));
+    if (!connection?.coupleId) before.filter((memory) => !afterById.has(memory.id)).forEach((memory) => addActivity({ actor: 'me', kind: 'memory', title: '추억을 삭제했어요', detail: memory.title }));
     previousMemories.current = memories;
   }, [addActivity, memories, connection?.coupleId]);
 

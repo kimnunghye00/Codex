@@ -301,6 +301,13 @@ service cloud.firestore {
               && eventId == 'memory-' + sourceId
               && existsAfter(/databases/$(database)/documents/couples/$(coupleId)/memories/$(sourceId))
               && getAfter(/databases/$(database)/documents/couples/$(coupleId)/memories/$(sourceId)).data.ownerUid == request.auth.uid
+            ) || (kind == 'memory' && request.resource.data.target.screen == 'album'
+              && request.resource.data.revision == 1
+              && eventId.matches('^memory-action-[A-Za-z0-9_-]{32,64}$')
+              && exists(/databases/$(database)/documents/couples/$(coupleId)/memories/$(sourceId))
+              && getAfter(/databases/$(database)/documents/couples/$(coupleId)/memories/$(sourceId)).data.deletion.eventId == eventId
+              && getAfter(/databases/$(database)/documents/couples/$(coupleId)/memories/$(sourceId)).data.deletion.actorUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/couples/$(coupleId)/memories/$(sourceId)).data.deletion.changedAt == request.time
             );
         }
         allow read: if memberOf(coupleId);
@@ -335,8 +342,49 @@ service cloud.firestore {
         allow create, update, delete: if memberOf(coupleId) && request.auth.uid == uid;
       }
 
+      // Owner cannot be reassigned. Ownerless legacy records require two
+      // distinct members for deletion, without guessing who originally wrote it.
       match /memories/{memoryId} {
-        allow read, create, update, delete: if memberOf(coupleId);
+        function knownOwner(data) {
+          return data.get('ownerUid','') in get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids;
+        }
+        function state(data) { return data.get('deletion', {}).get('status','active'); }
+        function transitionValid() {
+          let before = resource.data;
+          let after = request.resource.data;
+          let d = after.deletion;
+          let old = before.get('deletion',{});
+          let actor = request.auth.uid;
+          let owner = before.get('ownerUid','');
+          return after.diff(before).affectedKeys().hasOnly(['deletion','updatedAt'])
+            && d is map && d.keys().hasOnly(['status','requestedBy','actorUid','changedAt','eventId'])
+            && d.keys().hasAll(['status','requestedBy','actorUid','changedAt','eventId'])
+            && d.actorUid == actor && d.changedAt == request.time && after.updatedAt == request.time
+            && d.eventId is string && d.eventId.matches('^memory-action-[A-Za-z0-9_-]{32,64}$')
+            && !exists(/databases/$(database)/documents/couples/$(coupleId)/activity/$(d.eventId))
+            && getAfter(/databases/$(database)/documents/couples/$(coupleId)/activity/$(d.eventId)).data.authorUid == actor
+            && getAfter(/databases/$(database)/documents/couples/$(coupleId)/activity/$(d.eventId)).data.sourceId == memoryId
+            && (
+              (state(before) == 'active' && d.requestedBy == actor &&
+                ((knownOwner(before) && owner == actor && d.status == 'trashed')
+                 || ((!knownOwner(before) || owner != actor) && d.status == 'pending')))
+              || (state(before) == 'pending' && d.status == 'trashed'
+                && d.requestedBy == old.requestedBy && actor != old.requestedBy
+                && (!knownOwner(before) || owner == actor))
+              || (state(before) in ['pending','trashed'] && d.status == 'active' && d.requestedBy == '')
+            );
+        }
+        allow read: if memberOf(coupleId);
+        allow create: if memberOf(coupleId) && request.resource.data.ownerUid == request.auth.uid
+          && !request.resource.data.keys().hasAny(['deletion'])
+          && request.resource.data.id is int && string(request.resource.data.id) == memoryId;
+        allow update: if memberOf(coupleId)
+          && ((state(resource.data) == 'active'
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerUid','id','deletion'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','date','description','images','videos','location','tags','favorite','updatedAt']))
+            || transitionValid());
+        // No hard deletes until a separate retention and purge policy is approved.
+        allow delete: if false;
       }
 
       // Consent is per owner and couple; legacy records remain stored but private

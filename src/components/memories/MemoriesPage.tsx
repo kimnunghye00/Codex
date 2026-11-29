@@ -14,6 +14,8 @@ import { MemoryCard } from './MemoryCard';
 import { MemoryImage } from './MemoryMedia';
 import { isMemoryVideo } from './memoryMediaType';
 import { MemoryDetail } from './MemoryDetail';
+import { MemoryDeletionPanel } from './MemoryDeletionPanel';
+import { changeMemoryDeletion } from '../../lib/coupleMemories';
 import { MemoryForm } from './MemoryForm';
 import { PlaceTimeline } from './PlaceTimeline';
 
@@ -140,6 +142,7 @@ export function MemoriesPage({ requestedTab, Header, memories, setMemories, init
   const [selected, setSelected] = useState<number | undefined>(initialDraft ? undefined : initialMemoryId);
   const [mediaPosition, setMediaPosition] = useState<{ id: number; index: number }>();
   const [editing, setEditing] = useState<Memory | null | undefined>(initialDraft ? null : undefined);
+  const [deletionFeedback,setDeletionFeedback] = useState('');
   const [remoteSchedules, setRemoteSchedules] = useState<{ coupleId: string; items: Schedule[] }>();
   const schedules = remoteSchedules?.coupleId === connection?.coupleId ? remoteSchedules?.items ?? EMPTY_SCHEDULES : EMPTY_SCHEDULES;
   const [localSchedules, setLocalSchedules] = useState<Schedule[]>(() => { try { return JSON.parse(localStorage.getItem(`route-local-schedules:${uid}`) || '[]') as Schedule[]; } catch { return []; } });
@@ -664,7 +667,18 @@ export function MemoriesPage({ requestedTab, Header, memories, setMemories, init
     }
   };
 
-  const detail = selectedMemory ? <MemoryDetail key={selectedMemory.id} memory={selectedMemory} imageIndex={mediaPosition?.id === selectedMemory.id ? mediaPosition.index : 0} onImageIndexChange={index => setMediaPosition({ id: selectedMemory.id, index })} onBack={() => { setSelected(undefined); onClearInitial(); }} onFavorite={() => favorite(selectedMemory.id)} onEdit={() => setEditing(selectedMemory)} onDelete={() => { setMemories((items) => items.filter((item) => item.id !== selectedMemory.id)); setSelected(undefined); }} onOpenPlaceTimeline={(place) => { setSelected(undefined); onClearInitial(); setActiveTab('record'); setPlaceTimelineFocus(place); }} onOpenFootprints={onOpenFootprints ? () => onOpenFootprints(selectedMemory.id) : undefined} onOpenLocation={onOpenLocation} /> : null;
+  const deleteMemory = async (memory: Memory) => {
+    if (!connection?.coupleId) {
+      window.alert('공동 추억의 안전한 삭제를 위해 커플 연결 및 서버 저장을 확인해 주세요. 기록은 그대로 남겨두었어요.');
+      return;
+    }
+    try {
+      await changeMemoryDeletion(connection.coupleId,uid,memory.id,'delete',memory.deletion?.eventId ?? '');
+      setDeletionFeedback(memory.ownerUid === uid ? '휴지통으로 이동했어요.' : '삭제 요청을 보냈어요.');
+      setSelected(undefined); onClearInitial();
+    } catch { window.alert('삭제 요청을 처리하지 못했어요. 연결과 최신 상태를 확인해 주세요.'); }
+  };
+  const detail = selectedMemory ? <MemoryDetail key={selectedMemory.id} memory={selectedMemory} imageIndex={mediaPosition?.id === selectedMemory.id ? mediaPosition.index : 0} onImageIndexChange={index => setMediaPosition({ id: selectedMemory.id, index })} onBack={() => { setSelected(undefined); onClearInitial(); }} onFavorite={() => favorite(selectedMemory.id)} onEdit={() => setEditing(selectedMemory)} canEdit={selectedMemory.deletion?.status !== 'pending'} deleteLabel={selectedMemory.ownerUid === uid ? '휴지통 이동' : '삭제 요청'} deleteDescription={selectedMemory.ownerUid === uid ? '휴지통에서 최소 30일 동안 복구할 수 있어요. 사진과 영상은 삭제하지 않아요.' : '작성자(작성자 미확인 기록은 상대방)가 승인해야 휴지통으로 이동해요.'} onDelete={() => void deleteMemory(selectedMemory)} onOpenPlaceTimeline={(place) => { setSelected(undefined); onClearInitial(); setActiveTab('record'); setPlaceTimelineFocus(place); }} onOpenFootprints={onOpenFootprints ? () => onOpenFootprints(selectedMemory.id) : undefined} onOpenLocation={onOpenLocation} /> : null;
   if (selectedMemory && (!expanded || activeTab !== 'album')) return <>{detail}{editing && <MemoryForm memory={editing} onClose={() => setEditing(undefined)} onSave={(memory) => { update(memory); setEditing(undefined); }} />}</>;
 
   return <div className="page memories-page route-hub"><Header title="추억" onSettings={() => setOrderOpen(true)} settingsLabel="추억 설정" />
@@ -672,6 +686,8 @@ export function MemoriesPage({ requestedTab, Header, memories, setMemories, init
     <div className="hub-tabs">{tabOrder.map((tab) => <button key={tab} className={activeTab === tab ? 'active' : ''} onClick={() => { if (tab !== 'album') { setSelected(undefined); onClearInitial(); } setActiveTab(tab); }}>{TAB_LABEL[tab]}</button>)}</div>
 
     {activeTab === 'album' && <>
+      {deletionFeedback && <p role="status" className="hub-note">{deletionFeedback}</p>}
+      {connection?.coupleId && <MemoryDeletionPanel key={connection.coupleId+':'+uid} coupleId={connection.coupleId} uid={uid} focusId={initialMemoryId} />}
       <div className={expanded ? 'naner-album-workspace' : 'naner-compact-contents'}><div className={expanded ? 'naner-album-list' : 'naner-compact-contents'}>
       {sameDayMemories.length > 0 && <section className={`last-year-card naner-feature ${sameDayMemories[0].images[0] && !isMemoryVideo(sameDayMemories[0].images[0]) ? 'has-photo' : ''}`}>{sameDayMemories[0].images[0] && !isMemoryVideo(sameDayMemories[0].images[0]) && <span className="naner-feature-photo"><MemoryImage src={sameDayMemories[0].images[0]} alt="" loading="lazy" /></span>}<div><Sparkles size={16} /><span><b>작년 우리</b><small>같은 날짜의 추억을 다시 만나보세요</small></span></div><button onClick={() => setSelected(sameDayMemories[0].id)}>바로 보기 <ChevronRight size={15} /></button></section>}
       <div className="danduli-album-summary"><span>{filter === 'all' ? '전체 추억' : filter === 'favorite' ? '즐겨찾기' : filter === 'video' ? '영상' : `${filter}년 추억`}</span><strong>{shown.length}개</strong></div>

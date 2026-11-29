@@ -12,8 +12,13 @@ service firebase.storage {
         && request.auth.uid in firestore.get(/databases/(default)/documents/couples/$(coupleId)).data.memberUids;
     }
 
-    match /users/{uid}/backupMedia/{allPaths=**} {
-      allow read, write: if signedIn() && request.auth.uid == uid;
+    match /users/{uid}/backupMedia/{category}/{allPaths=**} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      // Memory media is immutable; no deletion or replacement while references
+      // may exist in active albums, trash or legacy backups.
+      allow create: if signedIn() && request.auth.uid == uid;
+      allow update, delete: if signedIn() && request.auth.uid == uid
+        && !(category in ['memories','memories-live']);
     }
 
     match /couples/{coupleId}/chatMedia/{ownerUid}/{messageId}/{fileName} {

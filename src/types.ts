@@ -29,6 +29,13 @@ export type Message = {
   scheduledFor?: string;
 };
 
+export type MemoryDeletion = {
+  status: 'active' | 'pending' | 'trashed';
+  requestedBy: string;
+  actorUid: string;
+  changedAt: string;
+  eventId: string;
+};
 export type Memory = {
   id: number;
   title: string;
@@ -40,6 +47,7 @@ export type Memory = {
   tags?: string[];
   createdBy: Sender;
   ownerUid?: string;
+  deletion?: MemoryDeletion;
   favorite?: boolean;
 };
 

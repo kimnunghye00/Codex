@@ -194,11 +194,11 @@ export const loadMemories = (_fallback: Memory[]) => {
   // Rewrite immediately so an old cache saved before this fix (which could
   // hold embedded base64 photos with no size cap) never gets read again.
   save(MEMORY_KEY, cleaned);
-  return cleaned.filter((memory) => !deleted[String(memory.id)]);
+  return cleaned.filter((memory) => memory.deletion?.status !== 'trashed' && (memory.ownerUid || memory.deletion ? true : !deleted[String(memory.id)]));
 };
-export const saveMemories = (memories: Memory[]) => {
+export const saveMemories = (memories: Memory[], sharedView = false) => {
   const previous = cachedMemories();
-  const deletionsChanged = reconcileDeletionMap(previous, memories);
+  const deletionsChanged = !sharedView && reconcileDeletionMap(previous, memories);
   const memoriesChanged = save(MEMORY_KEY, recentMemoryCache(memories));
   if (memoriesChanged || deletionsChanged) {
     window.dispatchEvent(new CustomEvent(MEMORY_CHANGE_EVENT, {
