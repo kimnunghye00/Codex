@@ -195,6 +195,8 @@ test('reactions and hide-for-me preserve the partner state, clear-all is private
   await hideCoupleMessageForMe(coupleId, 1, 'bob');
   await assertFails(updateDoc(doc(client.db, path), { hiddenFor: ['alice'] }));
   await clearCoupleChatForMe(coupleId, 'bob');
+  await assertFails(updateDoc(doc(client.db, 'users', 'bob'), {'chatClearBefore.forged': new Date().toISOString()}));
+  await assertFails(updateDoc(doc(client.db, 'users', 'bob'), {['chatClearBefore.'+coupleId]:42}));
   as('alice'); expect((await getDoc(doc(client.db, 'users', 'alice'))).data()?.chatClearBefore).toBeUndefined();
   expect((await getDocFromServer(doc(client.db, path))).exists()).toBe(true);
 });

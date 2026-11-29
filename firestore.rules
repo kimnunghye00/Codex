@@ -154,11 +154,22 @@ service cloud.firestore {
     }
     // Validate only changed fields of legacy records. Unknown historic metadata
     // is neither deleted nor allowed to be introduced/modified by a client.
+    function validChatClear() {
+      let id = request.resource.data.get('coupleId', '');
+      let before = resource.data.get('chatClearBefore', {});
+      let after = request.resource.data.get('chatClearBefore', {});
+      return id != '' && memberOf(id)
+        && before is map && after is map
+        && after.diff(before).affectedKeys().hasOnly([id])
+        && after[id] is string
+        && after[id].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$');
+    }
     function validUserFields(uid, changed) {
       let data = request.resource.data;
-      return changed.hasOnly(['uid','profile','coupleId','partnerUid','pendingInviteCode','updatedAt','lastDisconnectedCoupleId','disconnectedAt'])
+      return changed.hasOnly(['uid','profile','coupleId','partnerUid','pendingInviteCode','updatedAt','lastDisconnectedCoupleId','disconnectedAt','chatClearBefore'])
         && (!changed.hasAny(['uid']) || data.get('uid','') == uid)
         && (!changed.hasAny(['profile']) || validProfile(data.profile))
+        && (!changed.hasAny(['chatClearBefore']) || validChatClear())
         && (!changed.hasAny(['coupleId']) || optionalString(data,'coupleId',160))
         && (!changed.hasAny(['partnerUid']) || optionalString(data,'partnerUid',128))
         && (!changed.hasAny(['pendingInviteCode']) || optionalString(data,'pendingInviteCode',64))
