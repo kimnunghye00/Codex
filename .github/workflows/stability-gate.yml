@@ -32,6 +32,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Use verified npm resolver
+        run: npm install --global npm@11.6.2 --no-audit --no-fund
+
       - name: Install dependencies
         run: npm ci
 

@@ -19,6 +19,7 @@ export async function enableLocationConsent(uid: string, coupleId: string) {
   await runTransaction(db, async (tx) => {
     const ref = consentRef(coupleId, uid);
     await tx.get(ref);
+    if (loadLocationSharing(uid, coupleId).pendingRevoke) throw Error('location-revoke-pending');
     tx.set(ref, { enabled: true, consentId, updatedAt: serverTimestamp() });
   });
   saveLocationSharing(uid, coupleId, { enabled: true, consentId });

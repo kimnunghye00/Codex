@@ -66,6 +66,7 @@ export async function startCoupleLocationTracking({
   if (!ownerUid || !ownerCoupleId) throw new Error('route-location-owner-missing');
 
   let visits = loadLocationVisits(ownerUid);
+  let currentSessionVisitId: string | undefined;
   let stopped = false;
   let pendingRecord = Promise.resolve();
 
@@ -119,7 +120,8 @@ export async function startCoupleLocationTracking({
       const nowMs = Date.parse(now);
       await syncSample(latitude, longitude, accuracy, sampleAtMs, background);
       if (stopped) return;
-      const current = visits[0];
+      // Never close or upload a visit from a previous consent or couple.
+      const current = visits[0]?.id === currentSessionVisitId ? visits[0] : undefined;
       if (current && nowMs <= Date.parse(current.arrivedAt)) return;
       const point = { latitude, longitude };
 
@@ -157,6 +159,7 @@ export async function startCoupleLocationTracking({
         arrivedAt: now,
         lastSeenAt: now,
       };
+      currentSessionVisitId = nextVisit.id;
       persist([nextVisit, ...(closed ? [closed] : current ? [current] : []), ...rest]);
       if (closed) await sync(closed);
       if (stopped) return;

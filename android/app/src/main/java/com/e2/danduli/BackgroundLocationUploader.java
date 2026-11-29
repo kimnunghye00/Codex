@@ -54,11 +54,15 @@ final class BackgroundLocationUploader {
             int status = connection.getResponseCode();
             if (status == 401 || status == 403) {
                 // Only invalidate the rejected generation, never a newer one.
-                BackgroundLocationCredentials.Value current = BackgroundLocationCredentials.load(context);
-                if (current != null && current.secret.equals(credentials.secret)) {
-                    BackgroundLocationStore.setEnabled(context, false);
-                    BackgroundLocationCredentials.clear(context);
-                    context.stopService(new android.content.Intent(context, BackgroundLocationService.class));
+                synchronized (BackgroundLocationStore.class) {
+                    synchronized (BackgroundLocationCredentials.class) {
+                        BackgroundLocationCredentials.Value current = BackgroundLocationCredentials.load(context);
+                        if (current != null && current.secret.equals(credentials.secret)) {
+                            BackgroundLocationStore.setEnabled(context, false);
+                            BackgroundLocationCredentials.clear(context);
+                            context.stopService(new android.content.Intent(context, BackgroundLocationService.class));
+                        }
+                    }
                 }
                 return false;
             }

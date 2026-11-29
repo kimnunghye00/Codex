@@ -17,7 +17,7 @@ import { disconnectCouple } from '../src/lib/coupleDisconnect';
 import { sendCoupleMessage, sendScheduledCoupleMessage, toggleCoupleMessageReaction, setCoupleMessageReactions, hideCoupleMessageForMe, deleteCoupleMessageForEveryone, clearCoupleChatForMe } from '../src/lib/chatRealtime';
 import { uploadChatAttachment, uploadChatMedia } from '../src/lib/chatMedia';
 import { subscribeCoupleActivities } from '../src/lib/coupleActivity';
-import { saveCoupleLocationSample } from '../src/lib/locationRealtime';
+import { saveCoupleLocationSample, saveCoupleLocationVisit } from '../src/lib/locationRealtime';
 
 const projectId = 'demo-danduli-security';
 let env: RulesTestEnvironment;
@@ -370,6 +370,7 @@ test('GPS owner consent is required for partner reads and writes; withdrawal pre
   await assertFails(saveCoupleLocationSample(coupleId, 'alice', sample, consentId));
   await assertSucceeds(setDoc(doc(client.db, ...consentPath), {enabled:true,consentId,updatedAt:serverTimestamp()}));
   await assertSucceeds(saveCoupleLocationSample(coupleId, 'alice', sample, consentId));
+  await assertSucceeds(saveCoupleLocationVisit(coupleId, 'alice', {id:'v2',latitude:37,longitude:126,accuracy:12,arrivedAt:'2026-09-27T08:00:00.000Z'}, consentId));
   as('bob');
   await assertSucceeds(getDocFromServer(doc(client.db, ...path)));
   await assertSucceeds(getDocFromServer(doc(client.db, ...visitPath)));
@@ -382,6 +383,7 @@ test('GPS owner consent is required for partner reads and writes; withdrawal pre
   as('bob');
   await assertFails(getDocFromServer(doc(client.db,...path)));
   await assertFails(getDocFromServer(doc(client.db,...visitPath)));
+  await assertFails(getDocsFromServer(query(collection(client.db, 'couples', coupleId, 'locations'), where('ownerUid','==','alice'), where('dayKey','==','2026-09-27'))));
   await assertFails(getDocsFromServer(query(collection(client.db, 'couples', coupleId, 'locationSamples'), where('ownerUid','==','alice'), where('dayKey','==','2026-09-27'))));
   as('alice');
   const newId = 'b'.repeat(36);

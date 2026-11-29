@@ -102,6 +102,7 @@ function distanceLabel(meters: number) {
 
 function videoExportErrorMessage(error: unknown) {
   const message = error instanceof Error ? error.message : String(error ?? '');
+  if (message.includes('location-consent')) return '공유 동의를 확인할 수 없어 영상 내보내기를 중단했어요.';
   if (message.includes('VIDEO_ROUTE_TOO_SHORT')) return '영상으로 만들 GPS 경로가 너무 짧아요.';
   if (message.includes('VIDEO_RECORDING_UNSUPPORTED') || message.includes('VIDEO_CANVAS_UNSUPPORTED')) {
     return '이 기기에서는 영상 렌더링 기능을 사용할 수 없어요.';
@@ -172,7 +173,7 @@ export function FootprintsPage({
   const consentScope = coupleId + ':' + (connection?.partnerUid ?? '');
   const partnerConsent = partnerConsentState?.scope === consentScope ? partnerConsentState.value : null;
   const partnerAllowed = Boolean(partnerConsent?.enabled && partnerConsent.consentId);
-  const jointAllowed = Boolean(ownConsent?.enabled && ownConsent.consentId && partnerAllowed);
+  const jointAllowed = Boolean(ownConsent?.enabled && ownConsent.consentId && partnerAllowed && !localConsent.pendingRevoke);
   const [sharingBusy, setSharingBusy] = useState(false);
   const [trackingStatus, setTrackingStatus] = useState(
     sharing ? '내 GPS 공유가 켜져 있어요.' : '내 GPS 공유가 꺼져 있어요.',
@@ -291,12 +292,12 @@ export function FootprintsPage({
     [localMine, myCloudVisits],
   );
   const jointVisits = useMemo(
-    () => jointAllowed ? buildJointFootprints(uid, partnerUid, myVisits, partnerVisits) : [],
-    [jointAllowed, myVisits, partnerUid, partnerVisits, uid],
+    () => jointAllowed ? buildJointFootprints(uid, partnerUid, myCloudVisits, partnerVisits) : [],
+    [jointAllowed, myCloudVisits, partnerUid, partnerVisits, uid],
   );
   const myRouteSource = useMemo(
-    () => mySamples.length ? samplesAsVisits(mySamples) : myVisits,
-    [mySamples, myVisits],
+    () => mySamples.length ? samplesAsVisits(mySamples) : myCloudVisits,
+    [mySamples, myCloudVisits],
   );
   const partnerRouteSource = useMemo(
     () => partnerSamples.length ? samplesAsVisits(partnerSamples) : partnerVisits,
