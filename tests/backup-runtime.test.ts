@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBackupCoordinator } from '../src/lib/backupCoordinator.ts';
-import { readLocalStateBackup, validLocalStateBackup } from '../src/lib/localStateBackup.ts';
+import { readLocalStateBackup, validLocalStateBackup, mergeConfirmedLocalState } from '../src/lib/localStateBackup.ts';
 
 function deferred() {
   let resolve!: () => void;
@@ -148,4 +148,21 @@ test('restoration only accepts supported string values for the exact account', (
   assert.deepEqual(validLocalStateBackup('alice', Object.create(source)), {});
   for (const broken of [null, [], 'text', 42]) assert.deepEqual(validLocalStateBackup('alice', broken), {});
   assert.deepEqual(readLocalStateBackup('alice', { getItem: (key) => expected[key as keyof typeof expected] ?? null }), expected);
+});
+
+test('location sharing flags are never included in a new device backup or restore', () => {
+  const legacy = 'meluni-location-sharing:alice';
+  const current = 'naner-location-consent-v3:alice:couple';
+  const history = 'meluni-location-visits:alice';
+  const values = {[legacy]:'{"enabled":true}',[current]:'{"enabled":true}',[history]:'[]'};
+  assert.deepEqual(readLocalStateBackup('alice', {getItem: (key) => values[key as keyof typeof values] ?? null}), {[history]:'[]'});
+  assert.deepEqual(validLocalStateBackup('alice', values), {[history]:'[]'});
+});
+
+test('backup merges changed supported keys, preserving untouched and legacy fields', () => {
+  const k='route-scheduled-chat:alice', other='meluni-location-visits:alice';
+  assert.deepEqual(mergeConfirmedLocalState('alice',{[k]:'old',[other]:'new-remote',legacy:'keep'},{[k]:'old',[other]:'old-remote'},{[k]:'new'}),{[k]:'new',[other]:'new-remote',legacy:'keep'});
+  assert.throws(()=>mergeConfirmedLocalState('alice',{[k]:'new-remote'},{[k]:'old'},{[k]:'new'}),/backup-concurrent/);
+  assert.deepEqual(mergeConfirmedLocalState('alice',{[k]:'old'},{[k]:'old'},{}),{[k]:'old'});
+  assert.deepEqual(mergeConfirmedLocalState('alice',{[k]:'old'},{[k]:'old'},{[k]:'[]'}),{[k]:'[]'});
 });

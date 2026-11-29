@@ -6,6 +6,7 @@ type CloudLocationVisit = LocationVisit & {
   ownerUid: string;
   dayKey: string;
   updatedAt?: unknown;
+  consentId: string;
 };
 
 export type LocationSample = {
@@ -21,6 +22,7 @@ type CloudLocationSample = LocationSample & {
   ownerUid: string;
   dayKey: string;
   updatedAt?: unknown;
+  consentId: string;
 };
 
 function localDayKey(value: string) {
@@ -42,10 +44,10 @@ function sampleRef(coupleId: string, ownerUid: string, sampleId: string) {
   return doc(db, 'couples', coupleId, 'locationSamples', `${ownerUid}-${sampleId}`);
 }
 
-export async function saveCoupleLocationVisit(coupleId: string, ownerUid: string, visit: LocationVisit) {
+export async function saveCoupleLocationVisit(coupleId: string, ownerUid: string, visit: LocationVisit, consentId: string) {
   const payload: CloudLocationVisit = {
     ...visit,
-    ownerUid,
+    ownerUid, consentId,
     dayKey: localDayKey(visit.arrivedAt),
     updatedAt: serverTimestamp(),
   };
@@ -57,10 +59,11 @@ export async function saveCoupleLocationSample(
   coupleId: string,
   ownerUid: string,
   sample: LocationSample,
+  consentId: string,
 ) {
   const payload: CloudLocationSample = {
     ...sample,
-    ownerUid,
+    ownerUid, consentId,
     dayKey: localDayKey(sample.recordedAt),
     updatedAt: serverTimestamp(),
   };
@@ -73,6 +76,7 @@ export function subscribeMemberLocationSamples(
   dayKey: string,
   onSamples: (samples: LocationSample[]) => void,
   onError?: (error: unknown) => void,
+  requireServer = false,
 ) {
   const samples = collection(db, 'couples', coupleId, 'locationSamples');
   const q = query(
@@ -82,7 +86,10 @@ export function subscribeMemberLocationSamples(
   );
 
   let lastSignature = '';
-  return onSnapshot(q, (snapshot) => {
+  return onSnapshot(q, { includeMetadataChanges: requireServer }, (snapshot) => {
+    if (requireServer && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+      lastSignature = ''; onSamples([]); return;
+    }
     const values = snapshot.docs
       .flatMap((snapshotDoc): LocationSample[] => {
         const data = snapshotDoc.data() as Partial<CloudLocationSample>;
@@ -126,6 +133,7 @@ export function subscribeMemberLocationVisits(
   dayKey: string,
   onVisits: (visits: LocationVisit[]) => void,
   onError?: (error: unknown) => void,
+  requireServer = false,
 ) {
   const locations = collection(db, 'couples', coupleId, 'locations');
   // Filter the requested day on Firestore instead of downloading the partner's
@@ -137,7 +145,10 @@ export function subscribeMemberLocationVisits(
   );
 
   let lastSignature = '';
-  return onSnapshot(q, (snapshot) => {
+  return onSnapshot(q, { includeMetadataChanges: requireServer }, (snapshot) => {
+    if (requireServer && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+      lastSignature = ''; onVisits([]); return;
+    }
     const visits = snapshot.docs
       .map((snapshotDoc) => {
         const data = snapshotDoc.data() as CloudLocationVisit;
@@ -180,5 +191,5 @@ export function subscribePartnerLocationVisits(
   onVisits: (visits: LocationVisit[]) => void,
   onError?: (error: unknown) => void,
 ) {
-  return subscribeMemberLocationVisits(coupleId, partnerUid, dayKey, onVisits, onError);
+  return subscribeMemberLocationVisits(coupleId, partnerUid, dayKey, onVisits, onError, true);
 }

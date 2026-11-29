@@ -1,4 +1,3 @@
-import { signOut } from 'firebase/auth';
 import { auth } from './lib/firebaseAuth';
 import './settings-quick.css';
 
@@ -46,11 +45,12 @@ async function logoutFromQuickSettings() {
   if (!window.confirm('ROUTE에서 로그아웃할까요?')) return;
 
   try {
-    await signOut(auth);
+    const { safeSignOut } = await import('./lib/safeSignOut');
+    await safeSignOut();
     closeQuickSettings();
   } catch (cause) {
     console.error('[ROUTE logout]', cause);
-    window.alert('로그아웃하지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.');
+    window.alert('기록의 서버 저장을 확인하지 못했어요. 데이터는 삭제하지 않았어요. 연결 후 다시 시도해 주세요.');
   }
 }
 

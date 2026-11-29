@@ -1,9 +1,10 @@
-import { collection, deleteDoc, doc, getDocFromServer, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, doc, getDocFromServer, onSnapshot, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { publishCoupleActivity } from './coupleActivity';
 import type { Memory } from '../types';
 import { db } from './firebase';
+import { planMemoryAction, type MemoryAction } from './memoryDeletionPolicy';
 
-type CloudMemory = Omit<Memory, 'createdBy'> & {
+type CloudMemory = Omit<Memory, 'createdBy' | 'deletion'> & {
   ownerUid: string;
   updatedAt?: unknown;
   createdAt?: unknown;
@@ -15,7 +16,6 @@ function memoryRef(coupleId: string, memoryId: number) {
 
 const remoteMemorySignatures = new Map<string, string>();
 const inFlightMemoryWrites = new Map<string, { signature: string; promise: Promise<void> }>();
-const inFlightMemoryDeletes = new Map<string, Promise<void>>();
 const activeMemorySubscriptions = new Map<string, number>();
 
 function memoryWriteKey(coupleId: string, memoryId: number) {
@@ -87,6 +87,12 @@ export function memorySyncSignature(memory: Memory) {
   });
 }
 
+function parseDeletion(raw: unknown): Memory['deletion'] {
+  const d = raw as {status?:string;requestedBy?:string;actorUid?:string;changedAt?:{toDate?:()=>Date};eventId?:string} | undefined;
+  if (!d || !['active','pending','trashed'].includes(d.status ?? '')) return undefined;
+  return {status:d.status as NonNullable<Memory['deletion']>['status'], requestedBy:d.requestedBy ?? '',actorUid:d.actorUid ?? '',
+    changedAt:d.changedAt?.toDate?.()?.toISOString() ?? '',eventId:d.eventId ?? ''};
+}
 function toMemory(item: { id: string; data: () => unknown }, currentUid: string): Memory | undefined {
   const data = item.data() as Partial<CloudMemory>;
   const id = Number(data.id ?? item.id);
@@ -100,6 +106,7 @@ function toMemory(item: { id: string; data: () => unknown }, currentUid: string)
     description: String(data.description ?? ''),
     images: Array.isArray(data.images) ? data.images.filter((value): value is string => typeof value === 'string') : [],
     ownerUid: ownerUid || undefined,
+    deletion: parseDeletion((data as Record<string,unknown>).deletion),
     createdBy: ownerUid && ownerUid !== currentUid ? 'partner' : 'me',
     favorite: Boolean(data.favorite),
   };
@@ -129,15 +136,18 @@ function releaseMemorySubscription(coupleId: string) {
 export function subscribeCoupleMemories(
   coupleId: string,
   currentUid: string,
-  onChange: (memories: Memory[]) => void,
+  onChange: (memories: Memory[], all: Memory[], confirmed: boolean) => void,
   onError: (error: unknown) => void = () => undefined,
 ) {
   const byId = new Map<number, Memory>();
   let emitted = false;
+  let lastConfirmed = false;
   retainMemorySubscription(coupleId);
 
-  const unsubscribe = onSnapshot(collection(db, 'couples', coupleId, 'memories'), (snapshot) => {
-    let semanticChanged = !emitted;
+  const unsubscribe = onSnapshot(collection(db, 'couples', coupleId, 'memories'), {includeMetadataChanges:true}, (snapshot) => {
+    const confirmed = !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites;
+    let semanticChanged = !emitted || confirmed !== lastConfirmed;
+    lastConfirmed = confirmed;
 
     // Firestore already knows which documents changed. Rebuilding every memory
     // object from snapshot.docs on each write was O(total album size) work even
@@ -164,7 +174,7 @@ export function subscribeCoupleMemories(
       // though none of the fields rendered by ROUTE changed. Keep the remote
       // write signature current but skip the React update in that case.
       remoteMemorySignatures.set(key, signature);
-      if (previousSignature === signature) continue;
+      if (previousSignature === signature && JSON.stringify(previous?.deletion) === JSON.stringify(memory.deletion)) continue;
 
       byId.set(memory.id, memory);
       semanticChanged = true;
@@ -173,7 +183,7 @@ export function subscribeCoupleMemories(
     if (!semanticChanged) return;
     const memories = [...byId.values()].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
     emitted = true;
-    onChange(memories);
+    onChange(memories.filter(item=>item.deletion?.status !== 'trashed'),memories,confirmed);
   }, onError);
 
   return () => {
@@ -183,7 +193,7 @@ export function subscribeCoupleMemories(
   };
 }
 
-export async function upsertCoupleMemory(coupleId: string, currentUid: string, memory: Memory) {
+export async function upsertCoupleMemory(coupleId: string, currentUid: string, memory: Memory, createOnly = false) {
   const { payload } = sanitizeMemory(memory, currentUid);
   const key = memoryWriteKey(coupleId, memory.id);
   const signature = payloadSignature(payload);
@@ -206,7 +216,22 @@ export async function upsertCoupleMemory(coupleId: string, currentUid: string, m
       try { isNew = !(await getDocFromServer(memoryRef(coupleId, memory.id))).exists(); }
       catch { /* Save the memory normally even if the optional check failed. */ }
     }
-    await setDoc(memoryRef(coupleId, memory.id), { ...payload, updatedAt: serverTimestamp() }, { merge: true });
+    const written = await runTransaction(db, async tx => {
+      const target = memoryRef(coupleId,memory.id);
+      const existing = await tx.get(target);
+      if (existing.exists()) {
+        if (createOnly) return false;
+        if (['pending','trashed'].includes(existing.data()?.deletion?.status)) throw Error('memory-deletion-locked');
+        // Never claim a legacy ownerless record or rewrite the owner of a shared memory.
+        const {ownerUid: _owner, id: _id, ...fields} = payload;
+        void _owner; void _id;
+        tx.set(target,{...fields,updatedAt:serverTimestamp()},{merge:true});
+      } else {
+        tx.set(target,{...payload,ownerUid:createOnly && !memory.ownerUid ? '' : currentUid,updatedAt:serverTimestamp()});
+      }
+      return true;
+    });
+    if (!written) return;
     remoteMemorySignatures.set(key, signature);
     if (isNew && payload.ownerUid === currentUid) {
       await publishCoupleActivity(coupleId, currentUid, {
@@ -224,24 +249,21 @@ export async function upsertCoupleMemory(coupleId: string, currentUid: string, m
   await promise;
 }
 
-export async function deleteCoupleMemory(coupleId: string, memoryId: number) {
-  const key = memoryWriteKey(coupleId, memoryId);
-  if (!remoteMemorySignatures.has(key) && !inFlightMemoryWrites.has(key)) return;
-
-  const existing = inFlightMemoryDeletes.get(key);
-  if (existing) {
-    await existing;
-    return;
-  }
-
-  const promise = deleteDoc(memoryRef(coupleId, memoryId)).then(() => {
-    remoteMemorySignatures.delete(key);
-  }).finally(() => {
-    if (inFlightMemoryDeletes.get(key) === promise) inFlightMemoryDeletes.delete(key);
+export async function changeMemoryDeletion(coupleId: string, currentUid: string, memoryId: number, action: MemoryAction, expectedEventId = '') {
+  const target = memoryRef(coupleId,memoryId);
+  const eventId = 'memory-action-'+crypto.randomUUID();
+  await runTransaction(db,async tx=>{
+    const [item,pair] = await Promise.all([tx.get(target),tx.get(doc(db,'couples',coupleId))]);
+    if (!item.exists()) throw Error('memory-not-synced');
+    const data = item.data();
+    const members = pair.data()?.memberUids as string[] | undefined;
+    if (!members || (data.deletion?.eventId ?? '') !== expectedEventId) throw Error('memory-state-changed');
+    const next = planMemoryAction(data.ownerUid ?? '',members,currentUid,data.deletion,action);
+    const title = next.status === 'pending' ? '추억 삭제 요청이 왔어요' : next.status === 'trashed' ? (action === 'approve' ? '추억 삭제 요청이 승인됐어요' : '추억이 휴지통으로 이동했어요') : action === 'restore' ? '추억을 복구했어요' : '추억 삭제 요청이 취소되거나 거절됐어요';
+    tx.update(target,{deletion:{...next,actorUid:currentUid,changedAt:serverTimestamp(),eventId},updatedAt:serverTimestamp()});
+    tx.set(doc(db,'couples',coupleId,'activity',eventId),{id:eventId,authorUid:currentUid,recipientUid:members.find(x=>x!==currentUid),
+      kind:'memory',title,detail:String(data.title ?? '우리의 추억').slice(0,200),target:{screen:'album',itemId:String(memoryId)},sourceId:String(memoryId),revision:1,createdAt:serverTimestamp()});
   });
-
-  inFlightMemoryDeletes.set(key, promise);
-  await promise;
 }
 
 export async function migrateLocalMemoriesToCouple(coupleId: string, currentUid: string, memories: Memory[]) {
@@ -256,9 +278,9 @@ export async function migrateLocalMemoriesToCouple(coupleId: string, currentUid:
       const memory = memories[cursor++];
       await upsertCoupleMemory(coupleId, currentUid, {
         ...memory,
-        ownerUid: memory.ownerUid || currentUid,
+        ownerUid: memory.ownerUid,
         createdBy: memory.ownerUid && memory.ownerUid !== currentUid ? 'partner' : 'me',
-      });
+      }, true);
     }
   };
   await Promise.all([worker(), worker()]);

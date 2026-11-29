@@ -26,12 +26,14 @@ final class BackgroundLocationCredentials {
         final String coupleId;
         final String ownerUid;
         final String secret;
+        final String consentId;
 
-        Value(String endpoint, String coupleId, String ownerUid, String secret) {
+        Value(String endpoint, String coupleId, String ownerUid, String secret, String consentId) {
             this.endpoint = endpoint;
             this.coupleId = coupleId;
             this.ownerUid = ownerUid;
             this.secret = secret;
+            this.consentId = consentId;
         }
     }
 
@@ -67,13 +69,15 @@ final class BackgroundLocationCredentials {
             String endpoint,
             String coupleId,
             String ownerUid,
-            String secret
+            String secret,
+            String consentId
     ) throws Exception {
         JSONObject payload = new JSONObject();
         payload.put("endpoint", endpoint);
         payload.put("coupleId", coupleId);
         payload.put("ownerUid", ownerUid);
         payload.put("secret", secret);
+        payload.put("consentId", consentId);
 
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
@@ -100,10 +104,11 @@ final class BackgroundLocationCredentials {
             String coupleId = payload.optString("coupleId", "").trim();
             String ownerUid = payload.optString("ownerUid", "").trim();
             String secret = payload.optString("secret", "").trim();
-            if (!endpoint.startsWith("https://") || coupleId.isEmpty() || ownerUid.isEmpty() || secret.length() < 32) {
+            String consentId = payload.optString("consentId", "").trim();
+            if (!endpoint.startsWith("https://") || coupleId.isEmpty() || ownerUid.isEmpty() || secret.length() < 32 || !consentId.matches("[A-Za-z0-9_-]{32,64}")) {
                 return null;
             }
-            return new Value(endpoint, coupleId, ownerUid, secret);
+            return new Value(endpoint, coupleId, ownerUid, secret, consentId);
         } catch (Exception ignored) {
             return null;
         }

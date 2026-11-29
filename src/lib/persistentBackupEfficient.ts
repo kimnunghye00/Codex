@@ -1,7 +1,7 @@
 import { onAuthStateChanged } from 'firebase/auth';
 import { PERSISTENT_STATE_CHANGE_EVENT } from '../utils/persistenceSignal';
 import { auth } from './firebaseAuth';
-import { prepareUserLocalStateBackup, saveBackupValue } from './persistentBackup';
+import { prepareUserLocalStateBackup, saveLocalStateBackup } from './persistentBackup';
 import { createBackupCoordinator } from './backupCoordinator';
 import { readLocalStateBackup } from './localStateBackup';
 
@@ -26,7 +26,7 @@ function reportError(error: unknown) {
 const coordinator = createBackupCoordinator({
   currentUid: () => auth.currentUser?.uid ?? '',
   read: (uid) => readLocalStateBackup(uid, localStorage),
-  save: (uid, value) => saveBackupValue(uid, 'local-state-latest', value),
+  save: (uid, value, baseline) => saveLocalStateBackup(uid, value, baseline),
   onSuccess: () => {
     try {
       localStorage.setItem('route.backup.lastSuccess', new Date().toISOString());
@@ -120,4 +120,13 @@ export function startEfficientPersistentBackup() {
     if (coordinator.pending()) clearFlushTimer();
     if (activeUid) void coordinator.flush();
   });
+}
+
+/** Force any current confirmed-baseline writer to settle before logout. */
+export async function flushBackupBeforeLogout(uid: string) {
+  if (activeUid !== uid || auth.currentUser?.uid !== uid) return;
+  clearFlushTimer();
+  coordinator.markDirty();
+  await coordinator.flush();
+  if (auth.currentUser?.uid !== uid) throw Error('backup-user-changed');
 }

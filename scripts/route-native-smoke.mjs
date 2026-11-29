@@ -103,7 +103,10 @@ check('Android footprint service is explicit and non-exported',
 check('background location bridge starts only through foreground service',
   backgroundLocationPlugin.includes('ContextCompat.startForegroundService')
   && backgroundLocationService.includes('FOREGROUND_SERVICE_TYPE_LOCATION')
-  && backgroundLocationService.includes('START_STICKY'));
+  && backgroundLocationService.includes('START_NOT_STICKY')
+  && !backgroundLocationService.includes('return START_STICKY;')
+  && backgroundLocationService.includes('BackgroundLocationStore.isEnabled(this)')
+  && backgroundLocationService.includes('BackgroundLocationCredentials.load(this)'));
 check('background location cache is replayable without bypassing server acknowledgement',
   backgroundLocationPlugin.includes('BackgroundLocationStore.peek')
   && !backgroundLocationPlugin.includes('BackgroundLocationStore.drain(getContext())')
