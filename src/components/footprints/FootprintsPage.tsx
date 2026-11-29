@@ -268,22 +268,26 @@ export function FootprintsPage({
     return () => { alive = false; stopPartner(); stopPartnerSamples(); };
   }, [coupleId, day, partnerAllowed, partnerKey, partnerName, partnerUid]);
 
-  // Clear previous sensitive snapshots and playback as soon as consent expires,
-  // changes generation, or becomes unverifiable. Own history remains intact.
+  // Invalidate derived data immediately through consent/key guards above.
+  // Reset interaction state in a cancellable task, not synchronously inside
+  // the effect (the iframe is stopped immediately).
   useEffect(() => {
     sessionPlaybackRequest.current = undefined;
     preparedVideoShare.current = undefined;
-    setVideoShareReady(false);
-    setVideoExportOpen(false);
-    setSelectedSessionAnchorId(undefined);
-    setFocusedVisitId(undefined);
-    setPlaybackState('idle');
     frame.current?.contentWindow?.postMessage({source:'route-map-parent',type:'stop-route-playback'}, MAP_ORIGIN);
     frame.current?.contentWindow?.postMessage({source:'route-map-parent',type:'clear-focus'}, MAP_ORIGIN);
-    if (!partnerAllowed) {
-      setPartnerSnapshot(undefined);
-      setPartnerSampleSnapshot(undefined);
-    }
+    const reset = window.setTimeout(() => {
+      setVideoShareReady(false);
+      setVideoExportOpen(false);
+      setSelectedSessionAnchorId(undefined);
+      setFocusedVisitId(undefined);
+      setPlaybackState('idle');
+      if (!partnerAllowed) {
+        setPartnerSnapshot(undefined);
+        setPartnerSampleSnapshot(undefined);
+      }
+    }, 0);
+    return () => window.clearTimeout(reset);
   }, [partnerAllowed, jointAllowed, partnerKey, ownConsent?.consentId]);
 
   const localMine = sameDayVisits(loadLocationVisits(uid), day);
