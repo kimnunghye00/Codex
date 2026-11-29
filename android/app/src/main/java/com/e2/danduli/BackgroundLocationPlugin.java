@@ -63,12 +63,13 @@ public class BackgroundLocationPlugin extends Plugin {
         String coupleId = call.getString("coupleId", "").trim();
         String ownerUid = call.getString("ownerUid", "").trim();
         String secret = call.getString("secret", "").trim();
-        if (!endpoint.startsWith("https://") || coupleId.isEmpty() || ownerUid.isEmpty() || secret.length() < 32) {
+        String consentId = call.getString("consentId", "").trim();
+        if (!endpoint.startsWith("https://") || coupleId.isEmpty() || ownerUid.isEmpty() || secret.length() < 32 || !consentId.matches("[A-Za-z0-9_-]{32,64}")) {
             call.reject("INVALID_BACKGROUND_LOCATION_CREDENTIALS");
             return;
         }
         try {
-            BackgroundLocationCredentials.save(getContext(), endpoint, coupleId, ownerUid, secret);
+            BackgroundLocationCredentials.save(getContext(), endpoint, coupleId, ownerUid, secret, consentId);
             JSObject result = new JSObject();
             result.put("configured", true);
             call.resolve(result);
@@ -90,11 +91,13 @@ public class BackgroundLocationPlugin extends Plugin {
                 return;
             }
             Intent intent = new Intent(getContext(), BackgroundLocationService.class);
+            BackgroundLocationStore.setEnabled(getContext(), true);
             ContextCompat.startForegroundService(getContext(), intent);
             JSObject result = new JSObject();
             result.put("running", true);
             call.resolve(result);
         } catch (Exception error) {
+            BackgroundLocationStore.setEnabled(getContext(), false);
             call.reject("BACKGROUND_LOCATION_START_FAILED", error);
         }
     }
