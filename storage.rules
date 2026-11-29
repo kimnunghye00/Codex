@@ -16,9 +16,9 @@ service firebase.storage {
       allow read: if signedIn() && request.auth.uid == uid;
       // Memory media is immutable; no deletion or replacement while references
       // may exist in active albums, trash or legacy backups.
-      allow create: if signedIn() && request.auth.uid == uid;
-      allow update, delete: if signedIn() && request.auth.uid == uid
-        && !(category in ['memories','memories-live']);
+      allow write: if signedIn() && request.auth.uid == uid
+        && (!(category in ['memories','memories-live'])
+          || (resource == null && request.resource != null));
     }
 
     match /couples/{coupleId}/chatMedia/{ownerUid}/{messageId}/{fileName} {

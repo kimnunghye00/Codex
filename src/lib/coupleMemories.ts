@@ -227,7 +227,7 @@ export async function upsertCoupleMemory(coupleId: string, currentUid: string, m
         void _owner; void _id;
         tx.set(target,{...fields,updatedAt:serverTimestamp()},{merge:true});
       } else {
-        tx.set(target,{...payload,ownerUid:currentUid,updatedAt:serverTimestamp()});
+        tx.set(target,{...payload,ownerUid:createOnly && !memory.ownerUid ? '' : currentUid,updatedAt:serverTimestamp()});
       }
       return true;
     });
@@ -278,7 +278,7 @@ export async function migrateLocalMemoriesToCouple(coupleId: string, currentUid:
       const memory = memories[cursor++];
       await upsertCoupleMemory(coupleId, currentUid, {
         ...memory,
-        ownerUid: memory.ownerUid || currentUid,
+        ownerUid: memory.ownerUid,
         createdBy: memory.ownerUid && memory.ownerUid !== currentUid ? 'partner' : 'me',
       }, true);
     }

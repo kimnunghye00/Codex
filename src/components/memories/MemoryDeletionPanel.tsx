@@ -5,7 +5,7 @@ import type { MemoryAction } from '../../lib/memoryDeletionPolicy';
 
 export function MemoryDeletionPanel({coupleId,uid,focusId}:{coupleId:string;uid:string;focusId?:number}) {
   const [items,setItems] = useState<Memory[]>([]);
-  const [open,setOpen] = useState(false);
+  const [open,setOpen] = useState<boolean | undefined>();
   const [busy,setBusy] = useState(false);
   const [feedback,setFeedback] = useState('');
   useEffect(()=>subscribeCoupleMemories(coupleId,uid,(_active,all,confirmed)=>{
@@ -14,7 +14,7 @@ export function MemoryDeletionPanel({coupleId,uid,focusId}:{coupleId:string;uid:
   },()=>{setItems([]);setFeedback('삭제 관리 정보를 확인하지 못했어요.');}),[coupleId,uid]);
   const pending=items.filter(item=>item.deletion?.status==='pending');
   const trash=items.filter(item=>item.deletion?.status==='trashed');
-  const shown=open || items.some(item=>item.id===focusId);
+  const shown=open ?? items.some(item=>item.id===focusId);
   const run=async(item:Memory,action:MemoryAction)=>{
     if (busy) return;
     setBusy(true);setFeedback('');
@@ -23,7 +23,7 @@ export function MemoryDeletionPanel({coupleId,uid,focusId}:{coupleId:string;uid:
     finally {setBusy(false);}
   };
   return <section className="hub-stack" aria-label="추억 삭제 관리">
-    <button type="button" className="secondary" aria-expanded={shown} onClick={()=>setOpen(!open)}>삭제 요청 {pending.length} · 휴지통 {trash.length}</button>
+    <button type="button" className="secondary" aria-expanded={shown} onClick={()=>setOpen(!shown)}>삭제 요청 {pending.length} · 휴지통 {trash.length}</button>
     {shown && <div className="hub-stack">
       <p className="hub-note">휴지통은 최소 30일 복구할 수 있어요. 영구 삭제는 아직 제공하지 않아요.</p>
       {pending.map(item=><article key={item.id} className="hub-list-row"><div><b>{item.title}</b><small>{item.deletion?.requestedBy===uid?'내 요청 · 상대방 승인 대기':'상대방의 삭제 요청'}</small></div><div className="route-action-cluster">

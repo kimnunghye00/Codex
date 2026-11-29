@@ -451,6 +451,7 @@ test('memory deletion requires owner or distinct approval, preserves records and
   await assertSucceeds(uploadBytes(media(),new Uint8Array([1,2,3]),{contentType:'image/png'}));
   await assertFails(deleteObject(media()));
   await assertFails(uploadBytes(media(),new Uint8Array([4]),{contentType:'image/png'}));
+  expect(Array.from(new Uint8Array(await getBytes(media())))).toEqual([1,2,3]);
   as('bob'); await assertFails(deleteDoc(target()));
   await assertFails(updateDoc(target(),{ownerUid:'bob'}));
   await assertFails(updateDoc(target(),{deletion:{status:'trashed',actorUid:'bob'}}));

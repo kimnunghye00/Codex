@@ -375,7 +375,7 @@ service cloud.firestore {
             );
         }
         allow read: if memberOf(coupleId);
-        allow create: if memberOf(coupleId) && request.resource.data.ownerUid == request.auth.uid
+        allow create: if memberOf(coupleId) && request.resource.data.get('ownerUid','') in [request.auth.uid,'']
           && !request.resource.data.keys().hasAny(['deletion'])
           && request.resource.data.id is int && string(request.resource.data.id) == memoryId;
         allow update: if memberOf(coupleId)
