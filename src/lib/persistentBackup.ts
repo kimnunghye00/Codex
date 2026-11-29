@@ -1,16 +1,13 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { doc, getDoc, getDocFromServer, serverTimestamp, setDoc } from 'firebase/firestore';
-import { PERSISTENT_STATE_CHANGE_EVENT } from '../utils/persistenceSignal';
+import { doc, getDocFromServer, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   type MemoryDeletionMap,
 } from '../utils/storage';
 import { auth, db } from './firebase';
-import { readLocalStateBackup, validLocalStateBackup, type LocalStateBackup } from './localStateBackup';
+import { mergeConfirmedLocalState, validLocalStateBackup, type LocalStateBackup } from './localStateBackup';
 
 const KEEP_POLICY = 'keep-until-user-deletes';
 const RESTORED_SESSION_KEY = 'route.backup.restored.uid';
-const BACKUP_INTERVAL_MS = 8_000;
-const IMMEDIATE_BACKUP_DELAY_MS = 120;
 
 type BackupEnvelope<T> = {
   value?: T;
@@ -20,15 +17,6 @@ type BackupEnvelope<T> = {
   sourceDeviceId?: string;
 };
 
-let activeUid = '';
-let backupTimer: number | undefined;
-let immediateBackupTimer: number | undefined;
-let startupBackupTimer: number | undefined;
-let lastLocalStateSnapshot = '';
-let backupRunning = false;
-let backupAgainUid = '';
-let persistentBackupInitialized = false;
-let authGeneration = 0;
 
 function backupRef(uid: string, key: string) {
   return doc(db, 'users', uid, 'backups', key);
@@ -38,9 +26,6 @@ function backupRef(uid: string, key: string) {
 
 
 
-function readLocalState(uid: string): LocalStateBackup {
-  return readLocalStateBackup(uid, localStorage);
-}
 
 
 
@@ -52,6 +37,20 @@ export async function saveBackupValue<T>(uid: string, key: string, value: T) {
     updatedAt: serverTimestamp(),
     retentionPolicy: KEEP_POLICY,
   } satisfies BackupEnvelope<T>, { mergeFields: ['value', 'updatedAt', 'retentionPolicy'] });
+}
+
+// Write only keys changed against a confirmed server baseline. Concurrent
+// device edits to the same key fail closed instead of silently replacing them.
+export async function saveLocalStateBackup(uid: string, local: LocalStateBackup, baseline: LocalStateBackup) {
+  if (auth.currentUser?.uid !== uid) throw Error('backup-user-changed');
+  const target = backupRef(uid, 'local-state-latest');
+  await runTransaction(db, async (tx) => {
+    if (auth.currentUser?.uid !== uid) throw Error('backup-user-changed');
+    const current = (await tx.get(target)).data()?.value;
+    const value = mergeConfirmedLocalState(uid, current, baseline, local);
+    tx.set(target, { value, updatedAt: serverTimestamp(), retentionPolicy: KEEP_POLICY },
+      { mergeFields: ['value', 'updatedAt', 'retentionPolicy'] });
+  });
 }
 
 export async function loadBackupValue<T>(uid: string, key: string): Promise<T | undefined> {
@@ -93,7 +92,7 @@ async function restoreIntoLocalStorage(uid: string) {
   if (expectedUser?.uid !== uid) throw new Error('backup-user-changed');
   const [localState, userSnapshot] = await Promise.all([
     loadBackupValue<LocalStateBackup>(uid, 'local-state-latest'),
-    getDoc(doc(db, 'users', uid)),
+    getDocFromServer(doc(db, 'users', uid)),
   ]);
 
   if (auth.currentUser !== expectedUser) throw new Error('backup-user-changed');
@@ -119,7 +118,6 @@ async function restoreIntoLocalStorage(uid: string) {
     }
   }
 
-  lastLocalStateSnapshot = JSON.stringify(readLocalState(uid));
   return { changed, cloudState };
 }
 
@@ -139,52 +137,6 @@ export function prepareUserLocalStateBackup(uid: string) {
   return promise;
 }
 
-async function backupCurrentLocalState(uid: string) {
-  if (!uid || uid !== activeUid) return;
-  if (backupRunning) {
-    backupAgainUid = uid;
-    return;
-  }
-
-  const localState = readLocalState(uid);
-  const localStateSnapshot = JSON.stringify(localState);
-  const localStateChanged = localStateSnapshot !== lastLocalStateSnapshot;
-  if (!localStateChanged) return;
-
-  backupRunning = true;
-  try {
-    await saveBackupValue(uid, 'local-state-latest', localState);
-    lastLocalStateSnapshot = localStateSnapshot;
-    if (uid === activeUid) {
-      localStorage.setItem('route.backup.lastSuccess', new Date().toISOString());
-      localStorage.removeItem('route.backup.lastError');
-    }
-  } catch (error) {
-    console.error('[ROUTE backup]', error);
-    if (uid === activeUid) {
-      localStorage.setItem('route.backup.lastError', error instanceof Error ? error.message : String(error));
-    }
-  } finally {
-    backupRunning = false;
-    const rerunUid = backupAgainUid;
-    backupAgainUid = '';
-    if (rerunUid && rerunUid === activeUid) {
-      window.setTimeout(() => void backupCurrentLocalState(rerunUid), IMMEDIATE_BACKUP_DELAY_MS);
-    }
-  }
-}
-
-function scheduleImmediateBackup() {
-  const uid = activeUid;
-  if (!uid) return;
-  if (immediateBackupTimer !== undefined) window.clearTimeout(immediateBackupTimer);
-  immediateBackupTimer = window.setTimeout(() => {
-    immediateBackupTimer = undefined;
-    if (uid !== activeUid) return;
-    void backupCurrentLocalState(uid);
-  }, IMMEDIATE_BACKUP_DELAY_MS);
-}
-
 export async function preparePersistentBackup() {
   const user = await waitForInitialAuth();
   if (!user) return;
@@ -196,70 +148,3 @@ export async function preparePersistentBackup() {
   }
 }
 
-export function startPersistentBackup() {
-  if (persistentBackupInitialized) return;
-  persistentBackupInitialized = true;
-
-  const clearTimers = () => {
-    if (backupTimer !== undefined) window.clearInterval(backupTimer);
-    if (immediateBackupTimer !== undefined) window.clearTimeout(immediateBackupTimer);
-    if (startupBackupTimer !== undefined) window.clearTimeout(startupBackupTimer);
-    backupTimer = undefined;
-    immediateBackupTimer = undefined;
-    startupBackupTimer = undefined;
-  };
-
-  const schedule = (uid: string, generation: number) => {
-    if (!uid || generation !== authGeneration || auth.currentUser?.uid !== uid) return;
-    activeUid = uid;
-    clearTimers();
-    backupTimer = window.setInterval(() => {
-      if (generation === authGeneration && activeUid === uid) void backupCurrentLocalState(uid);
-    }, BACKUP_INTERVAL_MS);
-    startupBackupTimer = window.setTimeout(() => {
-      startupBackupTimer = undefined;
-      if (generation === authGeneration && activeUid === uid) void backupCurrentLocalState(uid);
-    }, 1500);
-  };
-
-  onAuthStateChanged(auth, (user) => {
-    const generation = ++authGeneration;
-    clearTimers();
-    backupAgainUid = '';
-    activeUid = '';
-
-    if (!user) return;
-
-    const uid = user.uid;
-    const alreadyRestored = sessionStorage.getItem(RESTORED_SESSION_KEY) === uid;
-    if (alreadyRestored) {
-      schedule(uid, generation);
-      return;
-    }
-
-    void restoreIntoLocalStorage(uid)
-      .then(({ changed }) => {
-        if (generation !== authGeneration || auth.currentUser?.uid !== uid) return;
-        sessionStorage.setItem(RESTORED_SESSION_KEY, uid);
-        schedule(uid, generation);
-        if (changed) {
-          window.dispatchEvent(new CustomEvent('route-backup-restored'));
-        }
-      })
-      .catch((error) => {
-        if (generation !== authGeneration || auth.currentUser?.uid !== uid) return;
-        console.warn('[ROUTE backup login restore]', error);
-        schedule(uid, generation);
-      });
-  });
-
-  window.addEventListener(PERSISTENT_STATE_CHANGE_EVENT, scheduleImmediateBackup);
-  document.addEventListener('visibilitychange', () => {
-    const uid = activeUid;
-    if (document.visibilityState === 'hidden' && uid) void backupCurrentLocalState(uid);
-  });
-  window.addEventListener('pagehide', () => {
-    const uid = activeUid;
-    if (uid) void backupCurrentLocalState(uid);
-  });
-}

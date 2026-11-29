@@ -28,3 +28,19 @@ export function validLocalStateBackup(uid: string, value: unknown): LocalStateBa
   }
   return result;
 }
+
+// Preserve keys not owned by this writer, including unknown legacy fields.
+// An absent local key is not evidence of a deliberate user deletion. The app
+// writes explicit empty arrays/maps when a supported collection is emptied.
+export function mergeConfirmedLocalState(uid: string, remote: unknown, baseline: LocalStateBackup, local: LocalStateBackup) {
+  if (remote !== undefined && (!remote || typeof remote !== 'object' || Array.isArray(remote))) throw Error('backup-invalid-remote');
+  const original = (remote ?? {}) as Record<string, unknown>;
+  const result = {...original};
+  const safe = validLocalStateBackup(uid, local);
+  for (const [key,value] of Object.entries(safe)) {
+    if (baseline[key] === value) continue;
+    if (original[key] !== baseline[key] && original[key] !== value) throw Error('backup-concurrent-device-conflict');
+    result[key] = value;
+  }
+  return result;
+}

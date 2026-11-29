@@ -410,3 +410,31 @@ test('retired map planning is inaccessible while archived records remain intact'
     await assertFails(deleteDoc(doc(client.db, path)));
   }
 });
+
+test('user field validation rejects forged identity, arbitrary fields and malformed profiles without deleting legacy metadata', async () => {
+  await signup('alice');
+  const user = doc(client.db,'users','alice');
+  await assertFails(updateDoc(user,{uid:'bob'}));
+  await assertFails(updateDoc(user,{arbitrary:'bad'}));
+  await assertFails(updateDoc(user,{'profile.name':42}));
+  await assertFails(updateDoc(user,{'profile.statusMessage':'x'.repeat(61)}));
+  await assertSucceeds(updateDoc(user,{'profile.statusMessage':'안녕',updatedAt:serverTimestamp()}));
+  await env.withSecurityRulesDisabled(async c => { await updateDoc(doc(c.firestore() as unknown as Firestore,'users','alice'),{legacyMetadata:'keep'}); });
+  await assertSucceeds(updateDoc(user,{'profile.nickname':'나너',updatedAt:serverTimestamp()}));
+  expect((await getDocFromServer(user)).data()?.legacyMetadata).toBe('keep');
+  await assertFails(updateDoc(user,{legacyMetadata:'modified'}));
+});
+test('GPS visit writes validate fields, coordinates and types; valid history is retained', async()=>{
+  const {coupleId}=await pair();
+  as('alice'); const consentId='a'.repeat(36);
+  await setDoc(doc(client.db,'couples',coupleId,'locationConsent','alice'),{enabled:true,consentId,updatedAt:serverTimestamp()});
+  const visit={id:'test-v1',latitude:37,longitude:126,accuracy:20,arrivedAt:'2026-09-27T08:00:00.000Z'};
+  await assertSucceeds(saveCoupleLocationVisit(coupleId,'alice',visit,consentId));
+  const target=doc(client.db,'couples',coupleId,'locations','alice-test-v1');
+  await assertFails(updateDoc(target,{latitude:91,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(target,{accuracy:-1,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(target,{placeName:123,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(target,{privatePayload:'unexpected',updatedAt:serverTimestamp()}));
+  await assertSucceeds(updateDoc(target,{placeName:'테스트',updatedAt:serverTimestamp()}));
+  expect((await getDocFromServer(target)).data()?.latitude).toBe(37);
+});

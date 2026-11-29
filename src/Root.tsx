@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth } from './lib/firebaseAuth';
+import { isAccountResetInProgress } from './recovery-runtime';
 import { loadProfile, saveProfile, type UserProfile } from './utils/profile';
 import { ResponsiveAppFrame } from './components/layout/ResponsiveAppFrame';
 import './route-performance-v27.css';
@@ -118,11 +119,11 @@ export default function Root() {
 
   const signupPending = readSignupPending();
 
-  if (!ready) return <RouteLoading />;
+  if (!ready || isAccountResetInProgress()) return <RouteLoading />;
   if (!user) return <Suspense fallback={<RouteLoading />}><AuthFlow /></Suspense>;
   if (profileLookupFailed) return <RouteProfileRecovery
     onRetry={() => { setSignOutError(''); setRetryKey((key) => key + 1); }}
-    onSignOut={() => void signOut(auth).catch((error) => {
+    onSignOut={() => void import('./lib/safeSignOut').then(({safeSignOut})=>safeSignOut()).catch((error) => {
       console.warn('[DANDULI sign out]', error);
       setSignOutError('로그아웃하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.');
     })}
@@ -134,5 +135,5 @@ export default function Root() {
     return <Suspense fallback={<RouteLoading />}><ProfileSetup key={user.uid} user={user} onComplete={(nextProfile) => setProfile(nextProfile)} /></Suspense>;
   }
 
-  return <ResponsiveAppFrame><Suspense fallback={<RouteLoading />}><App user={user} profile={profile} onProfileChange={setProfile} /></Suspense></ResponsiveAppFrame>;
+  return <ResponsiveAppFrame><Suspense fallback={<RouteLoading />}><App key={user.uid} user={user} profile={profile} onProfileChange={setProfile} /></Suspense></ResponsiveAppFrame>;
 }

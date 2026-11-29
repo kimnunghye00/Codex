@@ -132,13 +132,50 @@ service cloud.firestore {
         && (!changed.hasAny(['lastSavedBy']) || request.resource.data.lastSavedBy == request.auth.uid);
     }
 
+    function optionalString(data, key, max) {
+      return !data.keys().hasAny([key]) || (data[key] is string && data[key].size() <= max);
+    }
+    function validProfile(profile) {
+      return profile is map
+        && profile.keys().hasOnly(['name','birthDate','gender','completedAt','photoDataUrl','backgroundPhotoDataUrl',
+          'statusMessage','nickname','nicknameSetBy','nicknameChangedAt','selfNicknameChangedAt'])
+        && profile.keys().hasAll(['name','birthDate','gender','completedAt'])
+        && profile.name is string && profile.name.size() > 0 && profile.name.size() <= 20
+        && profile.birthDate is string && profile.birthDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && profile.gender in ['male','female','other']
+        && profile.completedAt is string && profile.completedAt.size() <= 40
+        && optionalString(profile,'photoDataUrl',950000)
+        && optionalString(profile,'backgroundPhotoDataUrl',950000)
+        && optionalString(profile,'statusMessage',60)
+        && optionalString(profile,'nickname',12)
+        && (!profile.keys().hasAny(['nicknameSetBy']) || profile.nicknameSetBy in ['self','partner'])
+        && optionalString(profile,'nicknameChangedAt',40)
+        && optionalString(profile,'selfNicknameChangedAt',40);
+    }
+    // Validate only changed fields of legacy records. Unknown historic metadata
+    // is neither deleted nor allowed to be introduced/modified by a client.
+    function validUserFields(uid, changed) {
+      let data = request.resource.data;
+      return changed.hasOnly(['uid','profile','coupleId','partnerUid','pendingInviteCode','updatedAt','lastDisconnectedCoupleId','disconnectedAt'])
+        && (!changed.hasAny(['uid']) || data.get('uid','') == uid)
+        && (!changed.hasAny(['profile']) || validProfile(data.profile))
+        && (!changed.hasAny(['coupleId']) || optionalString(data,'coupleId',160))
+        && (!changed.hasAny(['partnerUid']) || optionalString(data,'partnerUid',128))
+        && (!changed.hasAny(['pendingInviteCode']) || optionalString(data,'pendingInviteCode',64))
+        && (!changed.hasAny(['lastDisconnectedCoupleId']) || optionalString(data,'lastDisconnectedCoupleId',160))
+        && (!changed.hasAny(['updatedAt']) || data.updatedAt == request.time)
+        && (!changed.hasAny(['disconnectedAt']) || data.disconnectedAt == request.time);
+    }
+
     match /users/{uid} {
       allow create: if signedIn() && request.auth.uid == uid
         && request.resource.data.get('coupleId', '') == ''
         && request.resource.data.get('pendingInviteCode', '') == ''
-        && request.resource.data.get('partnerUid', '') == '';
+        && request.resource.data.get('partnerUid', '') == ''
+        && validUserFields(uid, request.resource.data.keys());
       allow read: if signedIn() && (request.auth.uid == uid || sharesCoupleWith(uid));
-      allow update: if signedIn() && request.auth.uid == uid && userPairUpdate(uid) && pendingInviteUpdate(uid);
+      allow update: if signedIn() && request.auth.uid == uid && userPairUpdate(uid) && pendingInviteUpdate(uid)
+        && validUserFields(uid, request.resource.data.diff(resource.data).affectedKeys());
       allow delete: if false;
 
       match /backups/{backupId} {
@@ -321,14 +358,34 @@ service cloud.firestore {
       }
 
       match /locations/{locationId} {
+        function validVisit() {
+          let data = request.resource.data;
+          return data.keys().hasAll(['id','ownerUid','dayKey','latitude','longitude','accuracy','arrivedAt','updatedAt','consentId'])
+            && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+            && data.dayKey is string && data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+            && data.latitude is number && data.latitude >= -90 && data.latitude <= 90
+            && data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+            && data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 300
+            && data.arrivedAt is string && data.arrivedAt.size() <= 40
+            && optionalString(data,'lastSeenAt',40)
+            && optionalString(data,'leftAt',40)
+            && optionalString(data,'placeName',500)
+            && data.updatedAt == request.time;
+        }
+        function allowedVisitFields(fields) {
+          return fields.hasOnly(['id','ownerUid','dayKey','latitude','longitude','accuracy','arrivedAt',
+            'lastSeenAt','leftAt','placeName','updatedAt','consentId']);
+        }
         allow read: if canReadLocation(resource.data.ownerUid);
         allow create: if memberOf(coupleId) && currentLocationSession()
           && request.resource.data.ownerUid == request.auth.uid
-          && locationId == request.auth.uid + '-' + request.resource.data.id;
+          && locationId == request.auth.uid + '-' + request.resource.data.id
+          && validVisit() && allowedVisitFields(request.resource.data.keys());
         allow update: if memberOf(coupleId) && currentLocationSession()
           && resource.data.ownerUid == request.auth.uid
           && request.resource.data.ownerUid == resource.data.ownerUid
-          && locationId == request.auth.uid + '-' + request.resource.data.id;
+          && locationId == request.auth.uid + '-' + request.resource.data.id
+          && validVisit() && allowedVisitFields(request.resource.data.diff(resource.data).affectedKeys());
         allow delete: if memberOf(coupleId)
           && resource.data.ownerUid == request.auth.uid;
       }
