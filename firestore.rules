@@ -315,13 +315,20 @@ service cloud.firestore {
           && request.resource.data.keys().hasAll(['enabled', 'consentId', 'updatedAt'])
           && request.resource.data.enabled is bool
           && request.resource.data.consentId is string
-          && request.resource.data.consentId.matches('^[A-Za-z0-9_-]{32,64}
-        allow read: if memberOf(coupleId);
-        allow create: if memberOf(coupleId)
-          && request.resource.data.ownerUid == request.auth.uid;
-        allow update: if memberOf(coupleId)
+          && request.resource.data.consentId.matches('^[A-Za-z0-9_-]{32,64}$')
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /locations/{locationId} {
+        allow read: if canReadLocation(resource.data.ownerUid);
+        allow create: if memberOf(coupleId) && currentLocationSession()
+          && request.resource.data.ownerUid == request.auth.uid
+          && locationId == request.auth.uid + '-' + request.resource.data.id;
+        allow update: if memberOf(coupleId) && currentLocationSession()
           && resource.data.ownerUid == request.auth.uid
-          && request.resource.data.ownerUid == resource.data.ownerUid;
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && locationId == request.auth.uid + '-' + request.resource.data.id;
         allow delete: if memberOf(coupleId)
           && resource.data.ownerUid == request.auth.uid;
       }
@@ -358,84 +365,6 @@ service cloud.firestore {
         allow read: if canReadLocation(resource.data.ownerUid);
         allow create: if memberOf(coupleId) && currentLocationSession() && validLocationSample();
         allow update: if memberOf(coupleId) && currentLocationSession()
-          && resource.data.ownerUid == request.auth.uid
-          && request.resource.data.ownerUid == resource.data.ownerUid
-          && validLocationSample();
-        allow delete: if memberOf(coupleId)
-          && resource.data.ownerUid == request.auth.uid;
-      }
-
-      // Native upload credentials are server-only.
-      match /locationUploadTokens/{uid} {
-        allow read, write: if false;
-      }
-
-
-      // Retired date planning: keep existing records archived, deny all client access.
-      match /datePlaces/{document=**} { allow read, write: if false; }
-      match /dateCourses/{document=**} { allow read, write: if false; }
-      match /datePlans/{document=**} { allow read, write: if false; }
-
-      match /schedules/{scheduleId} {
-        allow read: if memberOf(coupleId);
-        allow create: if memberOf(coupleId)
-          && request.resource.data.ownerId == request.auth.uid;
-        allow update, delete: if memberOf(coupleId)
-          && resource.data.ownerId == request.auth.uid;
-      }
-    }
-  }
-}
-)
-          && request.resource.data.updatedAt == request.time;
-        allow delete: if false;
-      }
-
-      match /locations/{locationId} {
-        allow read: if canReadLocation(resource.data.ownerUid);
-        allow create: if memberOf(coupleId) && currentLocationSession()
-          && request.resource.data.ownerUid == request.auth.uid
-          && locationId == request.auth.uid + '-' + request.resource.data.id;
-        allow update: if memberOf(coupleId) && currentLocationSession()
-          && resource.data.ownerUid == request.auth.uid
-          && request.resource.data.ownerUid == resource.data.ownerUid
-          && locationId == request.auth.uid + '-' + request.resource.data.id;
-        allow delete: if memberOf(coupleId)
-          && resource.data.ownerUid == request.auth.uid;
-      }
-
-      // Raw GPS samples remain owned by one member. Shared routes are derived
-      // only after the two independent streams agree on time and distance.
-      match /locationSamples/{sampleId} {
-        function validLocationSample() {
-          return request.resource.data.keys().hasOnly([
-              'id', 'ownerUid', 'dayKey', 'latitude', 'longitude', 'accuracy',
-              'recordedAt', 'background', 'updatedAt'
-            ])
-            && request.resource.data.keys().hasAll([
-              'id', 'ownerUid', 'dayKey', 'latitude', 'longitude', 'accuracy',
-              'recordedAt', 'updatedAt'
-            ])
-            && request.resource.data.id is string
-            && request.resource.data.id.size() > 0 && request.resource.data.id.size() <= 40
-            && request.resource.data.ownerUid == request.auth.uid
-            && sampleId == request.auth.uid + '-' + request.resource.data.id
-            && request.resource.data.dayKey is string
-            && request.resource.data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-            && request.resource.data.latitude is number
-            && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90
-            && request.resource.data.longitude is number
-            && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180
-            && request.resource.data.accuracy is number
-            && request.resource.data.accuracy >= 0 && request.resource.data.accuracy <= 300
-            && request.resource.data.recordedAt is string
-            && (!request.resource.data.keys().hasAny(['background'])
-              || request.resource.data.background is bool)
-            && request.resource.data.updatedAt == request.time;
-        }
-        allow read: if memberOf(coupleId);
-        allow create: if memberOf(coupleId) && validLocationSample();
-        allow update: if memberOf(coupleId)
           && resource.data.ownerUid == request.auth.uid
           && request.resource.data.ownerUid == resource.data.ownerUid
           && validLocationSample();
