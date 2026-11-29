@@ -2,7 +2,8 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import { transitionCoupleCache } from './utils/coupleCacheIsolation';
 import type { HubTabId } from './components/memories/MemoriesPage';
 import { previewLegacyFootprints } from './lib/footprintFoundation';
-import { loadLocationSharing, loadLocationVisits, saveLocationSharing } from './utils/location';
+import { loadLocationSharing, loadLocationVisits, type LocationSharingState } from './utils/location';
+import { flushLocationRevocation, markLocationRevocation, subscribeLocationConsent, type ServerLocationConsent } from './lib/locationConsent';
 import type { MoreNavigationTarget } from './components/more/MoreServices';
 import { AppHeader as SharedAppHeader, type PageHeaderProps } from './components/navigation/AppHeader';
 import { HomeSettings } from './components/home/HomeSettings';
@@ -12,7 +13,7 @@ import type { RealCoupleConnection } from './lib/coupleConnection';
 import type { User } from 'firebase/auth';
 import type { Memory, MemoryDraft, Message } from './types';
 import type { RoomDraft } from './components/chat/ChatPage';
-import { isNativePlatform } from './lib/native';
+import { isNativePlatform, stopNativeBackgroundLocation } from './lib/native';
 import { loadMemories, loadMessages, saveMemories, saveMessages } from './utils/storage';
 import { displayName, type UserProfile } from './utils/profile';
 import {
@@ -205,7 +206,14 @@ function App({ user, profile, onProfileChange }: AppProps) {
   const [profileEditorRequest, setProfileEditorRequest] = useState(0);
   const [notifications, setNotifications] = useState<AppNotification[]>(() => loadNotifications(user.uid));
   const [tab, setTab] = useState<Tab>('home');
-  const [locationSharingEnabled, setLocationSharingEnabled] = useState(() => loadLocationSharing(user.uid).enabled);
+  const locationCoupleId = connection?.coupleId ?? '';
+  const locationScope = JSON.stringify([user.uid, locationCoupleId]);
+  const [localConsentState, setLocalConsentState] = useState<{scope: string; value: LocationSharingState}>();
+  const [serverConsentState, setServerConsentState] = useState<{scope: string; value: ServerLocationConsent | null}>();
+  const localConsent = localConsentState?.scope === locationScope ? localConsentState.value : undefined;
+  const ownLocationConsent = serverConsentState?.scope === locationScope ? serverConsentState.value : null;
+  const activeLocationConsentId = localConsent?.enabled && ownLocationConsent?.enabled
+    && localConsent.consentId === ownLocationConsent.consentId ? ownLocationConsent.consentId : '';
   const [messages, setMessages] = useState<Message[]>(() => loadMessages(initialMessages));
   const [homeChatPreview, setHomeChatPreview] = useState<{ scope: string; message?: Message }>();
   const [memories, setMemories] = useState<Memory[]>(() => loadMemories(initialMemories));
@@ -345,48 +353,81 @@ function App({ user, profile, onProfileChange }: AppProps) {
   }, []);
 
   useEffect(() => {
-    const refreshLocationSharing = () => setLocationSharingEnabled(loadLocationSharing(user.uid).enabled);
+    const refreshLocationSharing = () => setLocalConsentState({scope: locationScope, value: loadLocationSharing(user.uid, locationCoupleId)});
     refreshLocationSharing();
     window.addEventListener(PERSISTENT_STATE_CHANGE_EVENT, refreshLocationSharing);
     window.addEventListener('storage', refreshLocationSharing);
+    const unsubscribe = locationCoupleId ? subscribeLocationConsent(locationCoupleId, user.uid, (value) => {
+      setServerConsentState({scope: locationScope, value});
+    }) : undefined;
     return () => {
+      unsubscribe?.();
       window.removeEventListener(PERSISTENT_STATE_CHANGE_EVENT, refreshLocationSharing);
       window.removeEventListener('storage', refreshLocationSharing);
     };
-  }, [user.uid]);
+  }, [user.uid, locationCoupleId, locationScope]);
 
   useEffect(() => {
-    const coupleId = connection?.coupleId;
-    if (!coupleId || !locationSharingEnabled) return;
+    if (!locationCoupleId || !localConsent?.pendingRevoke) return;
+    let inFlight = false;
+    const retry = () => {
+      if (inFlight) return;
+      inFlight = true;
+      void flushLocationRevocation(user.uid, locationCoupleId).catch(() => {}).finally(() => { inFlight = false; });
+    };
+    retry();
+    const timer = window.setInterval(retry, 15_000);
+    window.addEventListener('online', retry);
+    window.addEventListener('route-app-resume', retry);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', retry);
+      window.removeEventListener('route-app-resume', retry);
+    };
+  }, [user.uid, locationCoupleId, localConsent?.pendingRevoke]);
 
+  useEffect(() => {
     let disposed = false;
     let activeWatch: { stop: () => Promise<void> } | undefined;
     const publishStatus = (detail: { state: string; message: string }) => {
-      window.dispatchEvent(new CustomEvent('route-location-tracking-status', { detail }));
+      if (!disposed) window.dispatchEvent(new CustomEvent('route-location-tracking-status', { detail }));
     };
-
-    void import('./lib/locationTracking')
-      .then(({ startCoupleLocationTracking }) => startCoupleLocationTracking({
-        uid: user.uid,
-        coupleId,
-        onStatus: publishStatus,
-      }))
-      .then((watch) => {
-        if (disposed) void watch.stop();
-        else activeWatch = watch;
-      })
-      .catch((cause) => {
-        console.warn('[DANDULI global location tracking]', cause);
-        saveLocationSharing(user.uid, false);
-        setLocationSharingEnabled(false);
-        publishStatus({ state: 'error', message: '위치 기록을 시작하지 못했어요. 위치 권한과 GPS를 확인해 주세요.' });
-      });
+    // While sharing, retain the native Firestore consent listener in background.
+    // Server-side upload authorization still applies if the WebView is suspended.
+    if (activeLocationConsentId) document.documentElement.dataset.routeLocationConsent = '1';
+    void import('./lib/locationTracking').then(({ startCoupleLocationTracking, enqueueLocationLifecycle }) =>
+      enqueueLocationLifecycle(async () => {
+        if (disposed) return;
+        if (!locationCoupleId || !activeLocationConsentId) {
+          await stopNativeBackgroundLocation();
+          return;
+        }
+        try {
+          activeWatch = await startCoupleLocationTracking({
+            uid: user.uid, coupleId: locationCoupleId, consentId: activeLocationConsentId, onStatus: publishStatus,
+          });
+          if (disposed) { await activeWatch.stop(); activeWatch = undefined; }
+        } catch (cause) {
+          await stopNativeBackgroundLocation().catch(() => {});
+          if (disposed) return;
+          console.warn('[NANER location tracking]', cause);
+          const current = loadLocationSharing(user.uid, locationCoupleId);
+          if (current.consentId === activeLocationConsentId && current.enabled) {
+            markLocationRevocation(user.uid, locationCoupleId, activeLocationConsentId);
+          }
+          publishStatus({ state: 'error', message: '위치 기록을 시작하지 못했어요. 권한과 네트워크를 확인한 뒤 다시 동의해 주세요.' });
+        }
+      }),
+    ).catch((error) => console.warn('[NANER location lifecycle]', error));
 
     return () => {
       disposed = true;
-      if (activeWatch) void activeWatch.stop();
+      delete document.documentElement.dataset.routeLocationConsent;
+      void import('./lib/locationTracking').then(({ enqueueLocationLifecycle }) =>
+        enqueueLocationLifecycle(async () => { if (activeWatch) { await activeWatch.stop(); activeWatch = undefined; } }),
+      ).catch((error) => console.warn('[NANER location stop]', error));
     };
-  }, [connection?.coupleId, locationSharingEnabled, user.uid]);
+  }, [locationCoupleId, activeLocationConsentId, user.uid]);
   useEffect(() => {
     const coupleId = connection?.coupleId;
     if (!coupleId) return;
@@ -832,7 +873,7 @@ function App({ user, profile, onProfileChange }: AppProps) {
     <div className={`app-shell${roomOpen ? ' naner-room-open' : ''}`}><main className="naner-base-screen" hidden={roomOpen}><Suspense fallback={<div className="page auth-loading" role="status" aria-live="polite"><div className="loading-mark" /><p>화면을 불러오는 중이에요</p></div>}>
       {baseTab === 'home' && <HomePage key={user.uid} uid={user.uid} profile={profile} onProfileChange={onProfileChange} connection={connection} relationshipStartDate={relationshipStartDate} coupleDay={coupleDay} memories={memories} latestMessage={latestHomeMessage} onNavigate={navigateTab} onOpenMemory={openMemory} onOpenFootprints={() => openFootprints()} onSaveStartDate={saveStartDate} onSettings={openSettings} onNotifications={openNotifications} unreadCount={unreadCount} profileEditorRequest={profileEditorRequest} />}
       {baseTab === 'memories' && <MemoriesPage key={user.uid} requestedTab={requestedHubTab} Header={AppHeader} memories={memories} setMemories={setMemories} initialMemoryId={memoryToOpen} initialDraft={memoryDraft} onClearInitial={() => setMemoryToOpen(undefined)} onClearInitialDraft={() => setMemoryDraft(undefined)} onOpenLocation={() => { setFootprintMemoryId(undefined); navigateTab('location'); }} onOpenFootprints={(memoryId) => openFootprints(memoryId)} sharedProfile={profile} sharedConnection={connection} sharedRelationshipStartDate={relationshipStartDate} />}
-      {baseTab === 'location' && <FootprintsPage key={`${user.uid}:${footprintMemoryId ?? ''}`} uid={user.uid} connection={connection} memories={memories} initialMemoryId={footprintMemoryId} onOpenMemory={openMemory} Header={AppHeader} />}
+      {baseTab === 'location' && <FootprintsPage key={`${user.uid}:${footprintMemoryId ?? ''}`} uid={user.uid} connection={connection} ownConsent={ownLocationConsent} memories={memories} initialMemoryId={footprintMemoryId} onOpenMemory={openMemory} Header={AppHeader} />}
       {baseTab === 'anniversary' && <AnniversaryPage key={relationshipStartDate ?? ''} connected={Boolean(connection)} relationshipStartDate={relationshipStartDate} coupleDay={coupleDay} anniversaries={anniversaries} onSaveStartDate={saveStartDate} onSettings={openSettings} onNotifications={openNotifications} unreadCount={unreadCount} />}
       {baseTab === 'more' && <MorePage profile={profile} connected={Boolean(connection)} onSettings={openSettings} onNotifications={openNotifications} unreadCount={unreadCount} onNavigate={navigateMoreTarget} />}
     </Suspense></main>

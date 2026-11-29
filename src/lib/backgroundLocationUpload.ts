@@ -24,6 +24,7 @@ async function authenticatedPost(url: string, body: unknown) {
   const token = await user.getIdToken(true);
   const response = await fetch(url, {
     method: 'POST',
+    signal: AbortSignal.timeout(12_000),
     headers: {
       Authorization: 'Bearer ' + token,
       'Content-Type': 'application/json',

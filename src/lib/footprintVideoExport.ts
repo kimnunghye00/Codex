@@ -22,6 +22,7 @@ export type FootprintVideoExportOptions = {
   hideSensitiveLocations?: boolean;
   memoryMoments?: readonly FootprintVideoMemoryMoment[];
   onProgress?: (progress: number) => void;
+  verifyConsent?: () => Promise<void>;
 };
 
 export type FootprintVideoExportResult = {
@@ -1133,7 +1134,9 @@ async function shareWebVideo(blob: Blob, fileName: string, mimeType: string, tit
 export async function exportFootprintVideo(
   options: FootprintVideoExportOptions,
 ): Promise<FootprintVideoExportResult> {
+  await options.verifyConsent?.();
   const { blob, mimeType, privacy, includedMemoryCount } = await recordCanvasVideo(options);
+  await options.verifyConsent?.();
   const extension = extensionFor(mimeType);
   const fileName = safeFileBaseName(options.fileBaseName) + '.' + extension;
 
@@ -1150,7 +1153,9 @@ export async function exportFootprintVideo(
 export async function prepareFootprintVideoShare(
   options: FootprintVideoExportOptions,
 ): Promise<PreparedFootprintVideoShare> {
+  await options.verifyConsent?.();
   const { blob, mimeType, privacy, includedMemoryCount } = await recordCanvasVideo(options);
+  await options.verifyConsent?.();
   const extension = extensionFor(mimeType);
   return {
     blob,
@@ -1201,6 +1206,7 @@ export async function shareFootprintVideo(
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
     const uri = await saveAndroidVideo(prepared.blob, prepared.fileName, prepared.mimeType);
     if (!uri) throw new Error('VIDEO_NATIVE_SAVE_FAILED');
+    await options.verifyConsent?.();
     const result = await RouteMediaSaver.shareVideo({
       uri,
       mimeType: prepared.mimeType,

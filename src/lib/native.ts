@@ -207,7 +207,7 @@ export async function initializeNativeApp() {
       // Keep the realtime couple socket alive while the call monitor is active.
       // This lets an incoming Firestore call signal schedule a native
       // notification while the app is backgrounded but still resident.
-      if (root.dataset.routeCallMonitor === '1') {
+      if (root.dataset.routeCallMonitor === '1' || root.dataset.routeLocationConsent === '1') {
         void setNativeFirestoreNetwork(true);
         return;
       }

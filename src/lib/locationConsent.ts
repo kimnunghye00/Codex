@@ -1,4 +1,4 @@
-import { doc, onSnapshot, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDocFromServer, onSnapshot, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase';
 import { loadLocationSharing, saveLocationSharing } from '../utils/location';
 
@@ -16,7 +16,11 @@ export function subscribeLocationConsent(coupleId: string, uid: string, onValue:
 export async function enableLocationConsent(uid: string, coupleId: string) {
   if (loadLocationSharing(uid, coupleId).pendingRevoke) throw new Error('location-revoke-pending');
   const consentId = crypto.randomUUID();
-  await setDoc(consentRef(coupleId, uid), { enabled: true, consentId, updatedAt: serverTimestamp() });
+  await runTransaction(db, async (tx) => {
+    const ref = consentRef(coupleId, uid);
+    await tx.get(ref);
+    tx.set(ref, { enabled: true, consentId, updatedAt: serverTimestamp() });
+  });
   saveLocationSharing(uid, coupleId, { enabled: true, consentId });
   return consentId;
 }
@@ -40,4 +44,11 @@ export async function flushLocationRevocation(uid: string, coupleId: string) {
   });
   const current = loadLocationSharing(uid, coupleId);
   if (current.pendingRevoke && current.consentId === consentId) saveLocationSharing(uid, coupleId, { enabled: false, consentId });
+}
+
+export async function verifyJointConsent(coupleId: string, uid: string, ownId: string, partnerUid: string, partnerId: string) {
+  if (!coupleId || !uid || !partnerUid || !ownId || !partnerId) throw Error('location-consent-required');
+  const [mine, partner] = await Promise.all([getDocFromServer(consentRef(coupleId,uid)),getDocFromServer(consentRef(coupleId,partnerUid))]);
+  if (mine.data()?.enabled !== true || mine.data()?.consentId !== ownId
+    || partner.data()?.enabled !== true || partner.data()?.consentId !== partnerId) throw Error('location-consent-revoked');
 }

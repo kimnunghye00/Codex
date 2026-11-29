@@ -31,6 +31,7 @@ import {
   subscribeMemberLocationVisits,
   type LocationSample,
 } from '../../lib/locationRealtime';
+import { enableLocationConsent, flushLocationRevocation, markLocationRevocation, subscribeLocationConsent, verifyJointConsent, type ServerLocationConsent } from '../../lib/locationConsent';
 import { ensureLocationPermission, isNativePlatform, nativePlatform } from '../../lib/native';
 import { buildFootprintVideoMemoryMoments } from '../../lib/footprintVideoMemories';
 import {
@@ -45,7 +46,6 @@ import { PERSISTENT_STATE_CHANGE_EVENT } from '../../utils/persistenceSignal';
 import {
   loadLocationSharing,
   loadLocationVisits,
-  saveLocationSharing,
   type LocationVisit,
 } from '../../utils/location';
 import { PageSettingsSheet, PageSettingToggle } from '../navigation/PageSettingsSheet';
@@ -139,6 +139,7 @@ function samplesAsVisits(samples: readonly LocationSample[]): LocationVisit[] {
 type Props = {
   uid: string;
   connection: RealCoupleConnection | null;
+  ownConsent: ServerLocationConsent | null;
   memories: Memory[];
   initialMemoryId?: number;
   onOpenMemory: (id: number) => void;
@@ -152,6 +153,7 @@ type Props = {
 export function FootprintsPage({
   uid,
   connection,
+  ownConsent,
   memories,
   initialMemoryId,
   onOpenMemory,
@@ -163,7 +165,14 @@ export function FootprintsPage({
   const [scope, setScope] = useState<FootprintScope>('together');
   const [day, setDay] = useState(focusMemory?.date || todayKey());
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [sharing, setSharing] = useState(() => loadLocationSharing(uid).enabled);
+  const coupleId = connection?.coupleId ?? '';
+  const [localConsent, setLocalConsent] = useState(() => loadLocationSharing(uid, coupleId));
+  const sharing = Boolean(localConsent.enabled && ownConsent?.enabled && localConsent.consentId === ownConsent.consentId);
+  const [partnerConsentState, setPartnerConsentState] = useState<{scope: string; value: ServerLocationConsent | null}>();
+  const consentScope = coupleId + ':' + (connection?.partnerUid ?? '');
+  const partnerConsent = partnerConsentState?.scope === consentScope ? partnerConsentState.value : null;
+  const partnerAllowed = Boolean(partnerConsent?.enabled && partnerConsent.consentId);
+  const jointAllowed = Boolean(ownConsent?.enabled && ownConsent.consentId && partnerAllowed);
   const [sharingBusy, setSharingBusy] = useState(false);
   const [trackingStatus, setTrackingStatus] = useState(
     sharing ? '내 GPS 공유가 켜져 있어요.' : '내 GPS 공유가 꺼져 있어요.',
@@ -192,14 +201,15 @@ export function FootprintsPage({
     || connection?.partnerProfile?.nickname?.trim()
     || '상대방';
   const snapshotKey = (connection?.coupleId ?? '') + ':' + day;
+  const partnerKey = snapshotKey + ':' + (partnerConsent?.consentId ?? '');
   const myCloudVisits = mySnapshot?.key === snapshotKey ? mySnapshot.visits : EMPTY_VISITS;
-  const partnerVisits = partnerSnapshot?.key === snapshotKey ? partnerSnapshot.visits : EMPTY_VISITS;
+  const partnerVisits = partnerAllowed && partnerSnapshot?.key === partnerKey ? partnerSnapshot.visits : EMPTY_VISITS;
   const mySamples = mySampleSnapshot?.key === snapshotKey ? mySampleSnapshot.samples : EMPTY_SAMPLES;
-  const partnerSamples = partnerSampleSnapshot?.key === snapshotKey ? partnerSampleSnapshot.samples : EMPTY_SAMPLES;
+  const partnerSamples = partnerAllowed && partnerSampleSnapshot?.key === partnerKey ? partnerSampleSnapshot.samples : EMPTY_SAMPLES;
 
   useEffect(() => {
     const syncLocalState = () => {
-      setSharing(loadLocationSharing(uid).enabled);
+      setLocalConsent(loadLocationSharing(uid, coupleId));
       setLocalRevision((value) => value + 1);
     };
     const trackingEvent = (event: Event) => {
@@ -207,6 +217,7 @@ export function FootprintsPage({
       if (detail?.message) setTrackingStatus(detail.message);
       syncLocalState();
     };
+    syncLocalState();
     window.addEventListener(PERSISTENT_STATE_CHANGE_EVENT, syncLocalState);
     window.addEventListener('storage', syncLocalState);
     window.addEventListener('route-location-tracking-status', trackingEvent);
@@ -215,7 +226,12 @@ export function FootprintsPage({
       window.removeEventListener('storage', syncLocalState);
       window.removeEventListener('route-location-tracking-status', trackingEvent);
     };
-  }, [uid]);
+  }, [uid, coupleId]);
+
+  useEffect(() => {
+    if (!coupleId || !partnerUid) return;
+    return subscribeLocationConsent(coupleId, partnerUid, (value) => setPartnerConsentState({scope: consentScope, value}));
+  }, [coupleId, partnerUid, consentScope]);
 
   useEffect(() => {
     const coupleId = connection?.coupleId;
@@ -229,13 +245,6 @@ export function FootprintsPage({
       (visits) => setMySnapshot({ key, visits }),
       () => setMySnapshot({ key, visits: [], error: '내 GPS 기록을 불러오지 못했어요.' }),
     );
-    const stopPartner = subscribeMemberLocationVisits(
-      coupleId,
-      partnerUid,
-      day,
-      (visits) => setPartnerSnapshot({ key, visits }),
-      () => setPartnerSnapshot({ key, visits: [], error: partnerName + '의 GPS 기록을 불러오지 못했어요.' }),
-    );
     const stopMySamples = subscribeMemberLocationSamples(
       coupleId,
       uid,
@@ -243,20 +252,38 @@ export function FootprintsPage({
       (samples) => setMySampleSnapshot({ key, samples }),
       () => setMySampleSnapshot({ key, samples: [], error: '내 실시간 GPS 경로를 불러오지 못했어요.' }),
     );
-    const stopPartnerSamples = subscribeMemberLocationSamples(
-      coupleId,
-      partnerUid,
-      day,
-      (samples) => setPartnerSampleSnapshot({ key, samples }),
-      () => setPartnerSampleSnapshot({ key, samples: [], error: partnerName + '의 실시간 GPS 경로를 불러오지 못했어요.' }),
-    );
-    return () => {
-      stopMine();
-      stopPartner();
-      stopMySamples();
-      stopPartnerSamples();
-    };
-  }, [connection?.coupleId, day, partnerName, partnerUid, uid]);
+    return () => { stopMine(); stopMySamples(); };
+  }, [connection?.coupleId, day, partnerUid, uid]);
+
+  useEffect(() => {
+    if (!coupleId || !partnerUid || !partnerAllowed) return;
+    let alive = true;
+    const stopPartner = subscribeMemberLocationVisits(coupleId, partnerUid, day,
+      (visits) => { if (alive) setPartnerSnapshot({key:partnerKey,visits}); },
+      () => { if (alive) setPartnerSnapshot({key:partnerKey,visits:[],error:partnerName + '의 GPS 기록을 불러오지 못했어요.'}); }, true);
+    const stopPartnerSamples = subscribeMemberLocationSamples(coupleId, partnerUid, day,
+      (samples) => { if (alive) setPartnerSampleSnapshot({key:partnerKey,samples}); },
+      () => { if (alive) setPartnerSampleSnapshot({key:partnerKey,samples:[],error:partnerName + '의 GPS 경로를 불러오지 못했어요.'}); }, true);
+    return () => { alive = false; stopPartner(); stopPartnerSamples(); };
+  }, [coupleId, day, partnerAllowed, partnerKey, partnerName, partnerUid]);
+
+  // Clear previous sensitive snapshots and playback as soon as consent expires,
+  // changes generation, or becomes unverifiable. Own history remains intact.
+  useEffect(() => {
+    sessionPlaybackRequest.current = undefined;
+    preparedVideoShare.current = undefined;
+    setVideoShareReady(false);
+    setVideoExportOpen(false);
+    setSelectedSessionAnchorId(undefined);
+    setFocusedVisitId(undefined);
+    setPlaybackState('idle');
+    frame.current?.contentWindow?.postMessage({source:'route-map-parent',type:'stop-route-playback'}, MAP_ORIGIN);
+    frame.current?.contentWindow?.postMessage({source:'route-map-parent',type:'clear-focus'}, MAP_ORIGIN);
+    if (!partnerAllowed) {
+      setPartnerSnapshot(undefined);
+      setPartnerSampleSnapshot(undefined);
+    }
+  }, [partnerAllowed, jointAllowed, partnerKey, ownConsent?.consentId]);
 
   const localMine = sameDayVisits(loadLocationVisits(uid), day);
   const myVisits = useMemo(
@@ -264,8 +291,8 @@ export function FootprintsPage({
     [localMine, myCloudVisits],
   );
   const jointVisits = useMemo(
-    () => buildJointFootprints(uid, partnerUid, myVisits, partnerVisits),
-    [myVisits, partnerUid, partnerVisits, uid],
+    () => jointAllowed ? buildJointFootprints(uid, partnerUid, myVisits, partnerVisits) : [],
+    [jointAllowed, myVisits, partnerUid, partnerVisits, uid],
   );
   const myRouteSource = useMemo(
     () => mySamples.length ? samplesAsVisits(mySamples) : myVisits,
@@ -276,8 +303,8 @@ export function FootprintsPage({
     [partnerSamples, partnerVisits],
   );
   const jointRoutePoints = useMemo(
-    () => buildJointRoutePoints(uid, partnerUid, myRouteSource, partnerRouteSource),
-    [myRouteSource, partnerUid, partnerRouteSource, uid],
+    () => jointAllowed ? buildJointRoutePoints(uid, partnerUid, myRouteSource, partnerRouteSource) : [],
+    [jointAllowed, myRouteSource, partnerUid, partnerRouteSource, uid],
   );
   const dateSessions = useMemo(
     () => buildJointDateSessions(jointRoutePoints),
@@ -518,8 +545,10 @@ export function FootprintsPage({
     setVideoOrientation(orientation);
   };
 
+  const checkVideoConsent = () => verifyJointConsent(coupleId, uid, ownConsent?.consentId ?? '', partnerUid, partnerConsent?.consentId ?? '');
+
   const saveSelectedSessionVideo = async () => {
-    if (!selectedSession || selectedSessionIndex < 0 || selectedSessionRoutePoints.length < 2 || videoExportBusy) return;
+    if (!jointAllowed || !selectedSession || selectedSessionIndex < 0 || selectedSessionRoutePoints.length < 2 || videoExportBusy) return;
     setVideoExportBusy(true);
     setVideoExportProgress(0);
     setVideoExportStatus('영상 렌더링을 준비하고 있어요.');
@@ -532,6 +561,7 @@ export function FootprintsPage({
         durationMinutes: selectedSession.durationMinutes,
         fileBaseName: 'DANDULI-' + day + '-date-' + (selectedSessionIndex + 1) + '-' + videoOrientation,
         hideSensitiveLocations: true,
+        verifyConsent: checkVideoConsent,
         memoryMoments: videoMemoryMoments,
         onProgress: (progress) => {
           setVideoExportProgress(progress);
@@ -557,7 +587,7 @@ export function FootprintsPage({
   };
 
   const shareSelectedSessionVideo = async () => {
-    if (!selectedSession || selectedSessionIndex < 0 || selectedSessionRoutePoints.length < 2 || videoExportBusy) return;
+    if (!jointAllowed || !selectedSession || selectedSessionIndex < 0 || selectedSessionRoutePoints.length < 2 || videoExportBusy) return;
     const title = selectedDate + ' 우리 데이트';
     const nativeAndroid = isNativePlatform() && nativePlatform() === 'android';
 
@@ -600,6 +630,7 @@ export function FootprintsPage({
         durationMinutes: selectedSession.durationMinutes,
         fileBaseName: 'DANDULI-' + day + '-date-' + (selectedSessionIndex + 1) + '-' + videoOrientation,
         hideSensitiveLocations: true,
+        verifyConsent: checkVideoConsent,
         memoryMoments: videoMemoryMoments,
         onProgress: (progress: number) => {
           setVideoExportProgress(progress);
@@ -623,6 +654,7 @@ export function FootprintsPage({
       }
 
       const prepared = await prepareFootprintVideoShare(options);
+      await checkVideoConsent();
       preparedVideoShare.current = prepared;
       setVideoShareReady(true);
       setVideoExportProgress(1);
@@ -643,26 +675,31 @@ export function FootprintsPage({
   };
 
   const setLocationSharing = async (enabled: boolean) => {
-    if (!uid || sharingBusy) return;
-    if (enabled && !connection?.coupleId) {
-      setTrackingStatus('상대방과 연결한 뒤 위치 공유를 켤 수 있어요.');
-      return;
-    }
+    if (!uid || !coupleId || sharingBusy) return;
     setSharingBusy(true);
     try {
       if (enabled) {
+        if (localConsent.pendingRevoke) throw Error('location-revoke-pending');
+        if (!window.confirm('위치 공유를 켜면 상대방이 내 기존 및 새 GPS 발자취를 볼 수 있어요. 공유를 끄면 서버의 개인 위치 열람 권한이 중단돼요. 이미 저장한 영상은 회수할 수 없어요. 이 기기에서 공유를 시작할까요?')) return;
         const allowed = await ensureLocationPermission();
         if (!allowed) {
           setTrackingStatus('위치 권한이 필요해요. 휴대폰 설정에서 나너의 위치 권한을 허용해 주세요.');
           return;
         }
+        await enableLocationConsent(uid, coupleId);
+        setTrackingStatus('위치 공유에 동의했어요. Android에서는 화면을 내려도 기록을 이어가요.');
+      } else {
+        const id = ownConsent?.consentId || localConsent.consentId;
+        if (!id) throw Error('location-consent-unavailable');
+        markLocationRevocation(uid, coupleId, id);
+        setTrackingStatus('기기 기록을 멈췄어요. 서버 공유 철회를 확인하고 있어요.');
+        await flushLocationRevocation(uid, coupleId);
+        setTrackingStatus('GPS 공유를 껐어요. 내 기록은 보존되고 상대방 열람은 차단돼요.');
       }
-      saveLocationSharing(uid, enabled);
-      setSharing(enabled);
-      setTrackingStatus(enabled
-        ? '내 GPS 공유를 시작했어요. Android 앱에서는 화면을 내려도 발자취 기록을 이어가요.'
-        : '내 GPS 공유를 껐어요. 새 위치 기록만 중지되고 기존 기록은 남아 있어요.');
+    } catch {
+      setTrackingStatus(enabled ? '동의 상태를 서버에서 확인하지 못했어요. 연결 후 다시 시도해 주세요.' : '기기 기록을 멈췄어요. 서버 철회는 연결이 회복되면 재시도해요.');
     } finally {
+      setLocalConsent(loadLocationSharing(uid, coupleId));
       setSharingBusy(false);
     }
   };
@@ -675,9 +712,9 @@ export function FootprintsPage({
   };
 
   const shown = [...visible].reverse();
-  const partnerError = partnerSnapshot?.key === snapshotKey ? partnerSnapshot.error : undefined;
+  const partnerError = partnerAllowed && partnerSnapshot?.key === partnerKey ? partnerSnapshot.error : undefined;
   const myError = mySnapshot?.key === snapshotKey ? mySnapshot.error : undefined;
-  const partnerSampleError = partnerSampleSnapshot?.key === snapshotKey ? partnerSampleSnapshot.error : undefined;
+  const partnerSampleError = partnerAllowed && partnerSampleSnapshot?.key === partnerKey ? partnerSampleSnapshot.error : undefined;
   const mySampleError = mySampleSnapshot?.key === snapshotKey ? mySampleSnapshot.error : undefined;
   const latestPartnerSample = partnerSamples[partnerSamples.length - 1];
   const selectedDate = DISPLAY_DATE.format(new Date(day + 'T12:00:00+09:00'));
@@ -685,8 +722,8 @@ export function FootprintsPage({
   return <div className="page footprints-page">
     <Header title="지도" onSettings={() => setSettingsOpen(true)} settingsLabel="발자취 설정" />
     {settingsOpen && <PageSettingsSheet title="발자취 설정" onClose={() => setSettingsOpen(false)}>
-      <PageSettingToggle label="내 GPS 공유" description="상대방 발자취는 상대방 GPS로, 함께한 발자취는 두 사람의 GPS를 교차 확인해요." checked={sharing} onChange={() => { if (connection && !sharingBusy) void setLocationSharing(!sharing); }} />
-      <p>위치 공유를 켠 동안의 기록으로 발자취를 만들어요. 공유할 영상에서는 민감한 위치를 숨길 수 있어요.</p>
+      <PageSettingToggle label="내 GPS 공유" description="이 기기에서 명시적으로 동의해야 기록을 시작해요. 끄면 서버에서 상대방 열람도 중단돼요." checked={sharing} onChange={() => { if (connection && !sharingBusy) void setLocationSharing(!sharing); }} />
+      <p>양쪽이 공유에 동의한 경우만 함께한 경로를 계산해요. 철회 시 원본 기록은 보존하고 상대방에게는 숨겨요. 이미 내보낸 영상은 회수할 수 없어요.</p>
     </PageSettingsSheet>}
     <div className="footprints-heading">
       <div>
@@ -698,17 +735,17 @@ export function FootprintsPage({
       <div className="footprints-sharing-copy">
         <span className="footprints-sharing-icon"><Navigation size={18} /></span>
         <span>
-          <b>{sharing ? '내 GPS 공유 중' : '내 GPS 공유 꺼짐'}</b>
+          <b>{localConsent.pendingRevoke ? '서버 공유 철회 대기' : sharing ? '내 GPS 공유 중' : ownConsent?.enabled ? '다른 기기에서 공유 중' : '내 GPS 공유 꺼짐'}</b>
           <small>{trackingStatus}</small>
         </span>
       </div>
       <button
         type="button"
         className={sharing ? 'stop' : 'start'}
-        disabled={sharingBusy || !connection}
-        onClick={() => void setLocationSharing(!sharing)}
+        disabled={sharingBusy || !connection || (localConsent.pendingRevoke && !ownConsent?.consentId)}
+        onClick={() => void setLocationSharing(!(sharing || ownConsent?.enabled || localConsent.pendingRevoke))}
       >
-        {sharing ? <><PauseCircle size={15} />공유 끄기</> : <><Navigation size={15} />공유 시작</>}
+        {sharing || ownConsent?.enabled || localConsent.pendingRevoke ? <><PauseCircle size={15} />공유 끄기</> : <><Navigation size={15} />공유 시작</>}
       </button>
     </section>
 
@@ -821,7 +858,7 @@ export function FootprintsPage({
           <MapPin size={26} />
           <strong>상대방 연결이 필요해요</strong>
           <p>커플 연결을 완료하면 서로 동의해 공유한 GPS 발자취를 확인할 수 있어요.</p>
-        </div> : (scope === 'mine' ? myError || mySampleError : partnerError || partnerSampleError || (scope === 'together' && (myError || mySampleError))) ? <div className="footprints-empty">
+        </div> : (scope === 'partner' && !partnerAllowed || scope === 'together' && !jointAllowed) ? <div className="footprints-empty"><ShieldCheck size={26} /><strong>GPS 공유 동의가 필요해요</strong><p>기록은 삭제되지 않았어요. 동의 상태가 확인된 경우에만 볼 수 있어요.</p></div> : (scope === 'mine' ? myError || mySampleError : partnerError || partnerSampleError || (scope === 'together' && (myError || mySampleError))) ? <div className="footprints-empty">
           <ShieldCheck size={26} />
           <strong>GPS 기록을 불러오지 못했어요</strong>
           <p>{scope === 'mine' ? myError || mySampleError : partnerError || partnerSampleError || myError || mySampleError}</p>

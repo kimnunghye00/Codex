@@ -145,7 +145,6 @@ export async function startCoupleLocationTracking({
       }
 
       // New automatic records store coordinates only. No external reverse geocoding.
-      const placeName: string | undefined = undefined;
       const closed: LocationVisit | undefined = current && !current.leftAt
         ? { ...current, lastSeenAt: now, leftAt: now }
         : undefined;
@@ -155,7 +154,6 @@ export async function startCoupleLocationTracking({
         latitude,
         longitude,
         accuracy,
-        ...(placeName ? { placeName } : {}),
         arrivedAt: now,
         lastSeenAt: now,
       };
@@ -163,9 +161,7 @@ export async function startCoupleLocationTracking({
       if (closed) await sync(closed);
       if (stopped) return;
       await sync(nextVisit);
-      notify('recorded', placeName
-        ? placeName + ' 위치가 기록됐어요.'
-        : background ? '백그라운드 이동 경로를 동기화했어요.' : '새 위치가 발자취에 기록됐어요.');
+      notify('recorded', background ? '백그라운드 이동 경로를 동기화했어요.' : '새 위치가 발자취에 기록됐어요.');
     } catch (error) {
       console.warn('[DANDULI location tracking]', error);
       notify('error', '위치는 기기에 남겼지만 서버 동기화에 실패했어요.');
