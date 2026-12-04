@@ -14,7 +14,7 @@ const MAX_FUTURE_MS = 5 * 60 * 1000;
 const MAX_ACCURACY_METERS = 300;
 const MIN_UPLOAD_INTERVAL_MS = 1500;
 const MIN_REGISTER_INTERVAL_MS = 1000;
-const functionLimits = { maxInstances: 10, concurrency: 20 };
+const functionLimits = { maxInstances: 10, concurrency: 20, cors: false };
 const allowedOrigins = new Set([
   'https://meluni-f4e00.web.app',
   'https://meluni-f4e00.firebaseapp.com',
@@ -250,6 +250,7 @@ exports.uploadBackgroundLocation = onRequest({
 });
 
 exports.__test = {
+  allowCors,
   hashSecret,
   safeEqualHex,
   dayKeyFromMs,

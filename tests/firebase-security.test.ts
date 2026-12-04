@@ -547,8 +547,13 @@ test.skipIf(process.env.NANER_GPS_FUNCTIONS !== '1')('GPS emulator HTTP: Android
   const preflight = await fetch(root + 'registerLocationUploadDevice', { method: 'OPTIONS', redirect: 'error', headers: { Origin: origin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization,content-type' } });
   expect(preflight.status).toBe(204);
   expect(preflight.headers.get('access-control-allow-origin')).toBe(origin);
-  const deniedOrigin = await fetch(root + 'registerLocationUploadDevice', { method: 'OPTIONS', redirect: 'error', headers: { Origin: 'https://untrusted.example' } });
-  expect(deniedOrigin.status).toBe(403);
+  const deniedOrigin = await fetch(root + 'registerLocationUploadDevice', { method: 'OPTIONS', redirect: 'error', headers: { Origin: 'https://untrusted.example', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization,content-type' } });
+  // The Functions emulator may answer OPTIONS itself. Verify the application
+  // handler on an actual POST and separately unit-test its exact CORS policy.
+  expect([204, 403]).toContain(deniedOrigin.status);
+  const deniedPost = await fetch(root + 'registerLocationUploadDevice', { method: 'POST', redirect: 'error', headers: { Origin: 'https://untrusted.example', Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ coupleId, consentId }) });
+  expect(deniedPost.status).toBe(403);
+  expect((await deniedPost.json()).error).toBe('origin-not-allowed');
   const registered = await post('registerLocationUploadDevice', { coupleId, consentId }, true);
   expect(registered.status).toBe(201);
   expect(registered.headers.get('access-control-allow-origin')).toBe(origin);

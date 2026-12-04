@@ -25,3 +25,53 @@ jobs:
       - run: npm install --prefix functions-location --no-audit --no-fund
       - run: node --test functions-location/location-upload.test.js
       - run: npm run test:gps:isolated
+
+  apk:
+    needs: gps
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NANER_ISOLATED_APK: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - run: npm install --global npm@11.6.2 --no-audit --no-fund
+      - run: npm ci --no-audit
+      - name: Prepare isolated source (no production credentials)
+        run: node scripts/prepare-gps-qa-apk.mjs
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Build separate package
+        run: |
+          mkdir -p android/signing
+          base64 --decode android/route-test-debug.keystore.b64 > android/signing/route-test-debug.keystore
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --stacktrace
+      - name: Verify separate application ID and record source/rules
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          AAPT="$(find "${ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -1)"
+          "$AAPT" dump badging "$APK" | head -1 | grep "package: name='com.e2.danduli.gpsqa'"
+          mkdir -p gps-qa-artifact
+          cp "$APK" gps-qa-artifact/NANER-GPS-QA.apk
+          printf '%s\n' "$GITHUB_SHA" > gps-qa-artifact/source-sha.txt
+          sha256sum firestore.rules > gps-qa-artifact/rules-sha256.txt
+          cp docs/gps-isolated-apk.md gps-qa-artifact/README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NANER-GPS-isolated-APK
+          path: gps-qa-artifact/
+          if-no-files-found: error
+          retention-days: 14

@@ -37,3 +37,23 @@ test('consent and token generations are fail closed; stale revoke cannot match r
   assert.equal(__test.tooSoon(10000, 10400, 1500), true);
   assert.equal(__test.tooSoon(10000, 11500, 1500), false);
 });
+
+test('CORS handler permits only approved origins and denies untrusted preflight and POST', () => {
+  for (const method of ['OPTIONS', 'POST']) {
+    for (const origin of ['https://localhost', 'http://localhost', 'https://untrusted.example']) {
+      const headers = {};
+      const response = { statusCode: 0, body: undefined, status(n) { this.statusCode = n; return this; }, set(k,v) { headers[k] = v; return this; }, json(v) { this.body = v; return this; }, send(v) { this.body = v; return this; } };
+      const allowed = __test.allowCors({ method, get: name => name.toLowerCase() === 'origin' ? origin : '' }, response);
+      if (origin === 'https://untrusted.example') {
+        assert.equal(allowed, false);
+        assert.equal(response.statusCode, 403);
+        assert.equal(response.body.error, 'origin-not-allowed');
+        assert.equal(headers['Access-Control-Allow-Origin'], undefined);
+      } else {
+        assert.equal(headers['Access-Control-Allow-Origin'], origin);
+        assert.equal(allowed, method !== 'OPTIONS');
+        if (method === 'OPTIONS') assert.equal(response.statusCode, 204);
+      }
+    }
+  }
+});
