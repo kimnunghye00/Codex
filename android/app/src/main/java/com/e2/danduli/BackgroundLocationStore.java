@@ -75,8 +75,8 @@ final class BackgroundLocationStore {
         JSONArray result = new JSONArray();
         int count = Math.min(Math.max(0, limit), source.length());
         for (int index = 0; index < count; index++) {
-            Object value = source.opt(index);
-            if (value != null) result.put(value);
+            Object point = source.opt(index);
+            if (point != null) result.put(point);
         }
         return result;
     }
@@ -94,8 +94,8 @@ final class BackgroundLocationStore {
         int remove = Math.min(Math.max(0, count), source.length());
         JSONArray remaining = new JSONArray();
         for (int index = remove; index < source.length(); index++) {
-            Object value = source.opt(index);
-            if (value != null) remaining.put(value);
+            Object point = source.opt(index);
+            if (point != null) remaining.put(point);
         }
         prefs.edit().putString(queueKey(value), remaining.toString()).apply();
     }
