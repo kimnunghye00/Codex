@@ -22,6 +22,8 @@ const allowedOrigins = new Set([
   'https://danduli.firebaseapp.com',
   'http://localhost:5173',
   'http://localhost',
+  // Capacitor Android is explicitly configured with androidScheme: 'https'.
+  'https://localhost',
   'capacitor://localhost',
 ]);
 

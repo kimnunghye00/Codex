@@ -17,7 +17,9 @@ import { disconnectCouple } from '../src/lib/coupleDisconnect';
 import { sendCoupleMessage, sendScheduledCoupleMessage, toggleCoupleMessageReaction, setCoupleMessageReactions, hideCoupleMessageForMe, deleteCoupleMessageForEveryone, clearCoupleChatForMe } from '../src/lib/chatRealtime';
 import { uploadChatAttachment, uploadChatMedia } from '../src/lib/chatMedia';
 import { subscribeCoupleActivities } from '../src/lib/coupleActivity';
-import { saveCoupleLocationSample, saveCoupleLocationVisit } from '../src/lib/locationRealtime';
+import { saveCoupleLocationSample, saveCoupleLocationVisit, subscribeMemberLocationSamples } from '../src/lib/locationRealtime';
+import { enableLocationConsent, markLocationRevocation, flushLocationRevocation, verifyJointConsent } from '../src/lib/locationConsent';
+import { loadLocationSharing } from '../src/utils/location';
 
 const projectId = 'demo-danduli-security';
 let env: RulesTestEnvironment;
@@ -494,3 +496,83 @@ test('legacy ownerless memories cannot be claimed; two different members approve
   expect((await getDocFromServer(target())).data()?.deletion.status).toBe('trashed');
   expect((await getDocFromServer(target())).data()?.ownerUid).toBeUndefined();
 });
+
+test('GPS actual consent transaction: first consent, owner-only access, joint verification and revocation', async () => {
+  const { coupleId } = await pair();
+  as('alice');
+  const aliceId = await enableLocationConsent('alice', coupleId);
+  expect(aliceId).toMatch(/^[A-Za-z0-9_-]{32,64}$/);
+  expect(loadLocationSharing('alice', coupleId)).toMatchObject({ enabled: true, consentId: aliceId });
+  expect((await getDocFromServer(doc(client.db, 'couples', coupleId, 'locationConsent', 'alice'))).data()).toMatchObject({ enabled: true, consentId: aliceId });
+  as('bob');
+  await expect(enableLocationConsent('alice', coupleId)).rejects.toMatchObject({ code: 'permission-denied' });
+  const bobId = await enableLocationConsent('bob', coupleId);
+  await verifyJointConsent(coupleId, 'bob', bobId, 'alice', aliceId);
+  as('alice');
+  markLocationRevocation('alice', coupleId, aliceId);
+  expect(loadLocationSharing('alice', coupleId)).toMatchObject({ enabled: false, pendingRevoke: true });
+  await expect(enableLocationConsent('alice', coupleId)).rejects.toThrow('location-revoke-pending');
+  await flushLocationRevocation('alice', coupleId);
+  expect(loadLocationSharing('alice', coupleId).pendingRevoke).not.toBe(true);
+  as('bob');
+  await expect(verifyJointConsent(coupleId, 'bob', bobId, 'alice', aliceId)).rejects.toThrow('location-consent-revoked');
+  as('alice');
+  const replacement = await enableLocationConsent('alice', coupleId);
+  expect(replacement).not.toBe(aliceId);
+  markLocationRevocation('alice', coupleId, aliceId);
+  await flushLocationRevocation('alice', coupleId);
+  expect((await getDocFromServer(doc(client.db, 'couples', coupleId, 'locationConsent', 'alice'))).data()).toMatchObject({ enabled: true, consentId: replacement });
+});
+
+test.skipIf(process.env.NANER_GPS_FUNCTIONS !== '1')('GPS emulator HTTP: Android origin, registration, background upload, partner listener, withdrawal, token revoke', async () => {
+  const host = process.env.FUNCTIONS_EMULATOR_HOST;
+  if (host !== '127.0.0.1:5001' || process.env.FIRESTORE_EMULATOR_HOST !== '127.0.0.1:8080' || process.env.FIREBASE_AUTH_EMULATOR_HOST !== '127.0.0.1:9099') throw new Error('Loopback emulators required');
+  const alice = await phoneSignup('+821011110003');
+  const bob = await phoneSignup('+821011110004');
+  Object.assign(client, alice); await syncUserProfile(alice.uid, profile('앨리스'));
+  Object.assign(client, bob); await syncUserProfile(bob.uid, profile('밥'));
+  Object.assign(client, alice); const invite = await createCoupleInvite(alice.uid, '앨리스');
+  Object.assign(client, bob); await connectWithInviteCode(bob.uid, '밥', invite.code);
+  Object.assign(client, alice); const coupleId = (await finalizeInviteAsOwner(alice.uid, '앨리스', invite.code))!.coupleId;
+  Object.assign(client, bob); await completeJoinerConnection(bob.uid, invite.code);
+  Object.assign(client, alice); const consentId = await enableLocationConsent(alice.uid, coupleId);
+  const origin = 'https://localhost';
+  const root = 'http://' + host + '/' + projectId + '/asia-northeast3/';
+  const token = await getAuth(alice.db.app).currentUser!.getIdToken();
+  const post = (name: string, body: unknown, authenticated = false) => fetch(root + name, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
+    headers: { Origin: origin, 'Content-Type': 'application/json', ...(authenticated ? { Authorization: 'Bearer ' + token } : {}) },
+    body: JSON.stringify(body),
+  });
+  const preflight = await fetch(root + 'registerLocationUploadDevice', { method: 'OPTIONS', redirect: 'error', headers: { Origin: origin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization,content-type' } });
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers.get('access-control-allow-origin')).toBe(origin);
+  const deniedOrigin = await fetch(root + 'registerLocationUploadDevice', { method: 'OPTIONS', redirect: 'error', headers: { Origin: 'https://untrusted.example' } });
+  expect(deniedOrigin.status).toBe(403);
+  const registered = await post('registerLocationUploadDevice', { coupleId, consentId }, true);
+  expect(registered.status).toBe(201);
+  expect(registered.headers.get('access-control-allow-origin')).toBe(origin);
+  const credential = await registered.json() as { ownerUid: string; consentId: string; secret: string; tokenId: string };
+  expect(credential).toMatchObject({ ownerUid: alice.uid, consentId });
+  const timestamp = Date.now();
+  const sample = { latitude: 37.5, longitude: 127, accuracy: 15, timestamp, background: true };
+  const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(timestamp));
+  const payload = { coupleId, ownerUid: alice.uid, secret: credential.secret, points: [sample] };
+  Object.assign(client, bob);
+  const observed: string[] = [];
+  const stop = subscribeMemberLocationSamples(coupleId, alice.uid, dayKey, points => observed.push(...points.map(point => point.id)), undefined, true);
+  try {
+    const uploaded = await post('uploadBackgroundLocation', payload);
+    expect(uploaded.status).toBe(200);
+    await vi.waitFor(() => expect(observed).toContain(String(timestamp)), { timeout: 5000 });
+    const sampleRef = (db: Firestore) => doc(db, 'couples', coupleId, 'locationSamples', alice.uid + '-' + timestamp);
+    await assertSucceeds(getDocFromServer(sampleRef(bob.db)));
+    Object.assign(client, alice);
+    markLocationRevocation(alice.uid, coupleId, consentId);
+    await flushLocationRevocation(alice.uid, coupleId);
+    expect((await post('uploadBackgroundLocation', payload)).status).toBe(401);
+    await assertFails(getDocFromServer(sampleRef(bob.db)));
+    await assertSucceeds(getDocFromServer(sampleRef(alice.db)));
+    expect((await post('revokeLocationUploadDevice', { coupleId, tokenId: credential.tokenId }, true)).status).toBe(200);
+  } finally { stop(); }
+}, 60000);

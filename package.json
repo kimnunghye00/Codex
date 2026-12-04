@@ -21,7 +21,8 @@
     "native:configure": "node scripts/configure-native.mjs",
     "android:open": "npx cap open android",
     "ios:open": "npx cap open ios",
-    "test:security": "firebase emulators:exec --only auth,firestore,storage --project demo-danduli-security \"vitest run --config vitest.security.config.ts\""
+    "test:security": "firebase emulators:exec --only auth,firestore,storage --project demo-danduli-security \"vitest run --config vitest.security.config.ts\"",
+    "test:gps:isolated": "firebase emulators:exec --config firebase.gps-qa.json --only auth,firestore,storage,functions --project demo-danduli-security \"node scripts/gps-qa-runner.mjs\""
   },
   "dependencies": {
     "@capacitor/android": "8.5.1",
